@@ -5,7 +5,7 @@ LDFLAGS := -X github.com/kKEo/owlcni/internal/buildinfo.Version=$(VERSION)
 BIN     := bin
 CMDS    := owlcni owlcni-agent owlctl
 
-.PHONY: help build test lint fmt tidy clean lab lab-status lab-reset lab-down lab-install lab-uninstall lab-calls
+.PHONY: help build test test-netns lint fmt tidy clean lab lab-status lab-reset lab-down lab-install lab-uninstall lab-calls
 
 help: ## Show this help
 	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
@@ -20,8 +20,21 @@ build: ## Build all binaries into ./bin
 test: ## Run unit tests (no root needed)
 	go test -race ./...
 
-lint: ## Run golangci-lint
+# The netns tests create real bridges, veth pairs and network namespaces. They
+# need root on Linux, so they run in a privileged container; that also makes
+# them work from macOS. The two volumes keep Go's caches between runs.
+GO_IMAGE ?= golang:$(shell awk '/^go /{print $$2}' go.mod)
+NETNS_PKGS ?= ./pkg/iface/... ./pkg/cni/...
+
+test-netns: ## Run the tests that need root and Linux, in a privileged container
+	docker run --rm --privileged \
+		-v "$(CURDIR)":/src -w /src \
+		-v owlcni-gomod:/go/pkg/mod -v owlcni-gocache:/root/.cache/go-build \
+		$(GO_IMAGE) sh -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq >/dev/null && apt-get install -y -qq iputils-ping iproute2 >/dev/null 2>&1 && go test -tags netns -count=1 $(NETNS_PKGS)'
+
+lint: ## Run golangci-lint for this machine and for Linux, where the netlink code lives
 	golangci-lint run ./...
+	GOOS=linux golangci-lint run --build-tags netns ./...
 
 fmt: ## Format the code
 	gofmt -w .
