@@ -4,13 +4,13 @@ OwlCNI is a Kubernetes CNI plugin built for learning. Every action it takes on
 a node can be seen, traced back to the pod that caused it, and explained.
 Clarity comes first; performance and feature breadth come second.
 
-> **Status: Milestone 0, foundations.** There is no pod networking yet. This
-> tree holds the repository layout, build, tests, CI, a kind lab and one design
-> note per module. See the [milestones](#milestones).
+> **Status: Milestone 1, Hello, CNI.** The plugin answers every CNI verb and
+> records each call, but there is no pod networking yet: `ADD` returns a fixed
+> result. See the [milestones](#milestones).
 
 ## Prerequisites
 
-- Go 1.24 or newer
+- Go 1.26.8 or newer (the version in `go.mod`)
 - Docker, [kind](https://kind.sigs.k8s.io/) and kubectl
 - [golangci-lint](https://golangci-lint.run/) v2 for `make lint`
 
@@ -19,8 +19,10 @@ Clarity comes first; performance and feature breadth come second.
 ```sh
 make build        # bin/owlcni, bin/owlcni-agent, bin/owlctl
 make test         # unit tests, no root needed
-make lab          # 3-node kind cluster: 1 control plane, 2 workers
-make lab-status   # nodes, their PodCIDRs, and why they are NotReady
+make lab          # 3-node kind cluster: 1 control plane, 2 workers, all NotReady
+make lab-status   # nodes, their PodCIDRs, and the kubelet's reason for (Not)Ready
+make lab-install  # copy owlcni and its config onto the nodes: they turn Ready
+make lab-calls    # every CNI call the runtime made, as JSON
 make lab-down     # delete the cluster
 ```
 
@@ -35,7 +37,7 @@ owlcni-worker          NotReady   <none>
 owlcni-worker2         NotReady   <none>
 ```
 
-That is the expected result of Milestone 0, not a failure.
+That is expected, not a failure: nothing has installed a CNI plugin yet.
 
 1. kind normally installs its own CNI, kindnet. [`lab/kind-config.yaml`](lab/kind-config.yaml)
    sets `disableDefaultCNI: true`, so no CNI plugin and no config file exist in
@@ -60,7 +62,24 @@ kubectl --context kind-owlcni describe node owlcni-worker | grep -A3 Taints
 
 The nodes still get a PodCIDR (`10.244.x.0/24`) from the controller manager,
 because the cluster has `podSubnet: 10.244.0.0/16`. OwlCNI's IPAM will use it.
-Installing OwlCNI (Milestone 4) is what turns the nodes Ready.
+
+## Lab: installing the plugin and reading the conversation
+
+`make lab-install` copies the plugin to `/opt/cni/bin/owlcni` and
+[`lab/10-owlcni.conflist`](lab/10-owlcni.conflist) to `/etc/cni/net.d` on every
+node. The runtime now finds a CNI config, reports its network as ready, and
+the nodes turn `Ready`.
+
+Pods then start, but they are not connected to anything: in Milestone 1 `ADD`
+creates no interface and always answers with the address `192.0.2.2`, so every
+pod shows the same IP and CoreDNS never becomes ready. That is expected too.
+What this milestone gives you is the conversation itself:
+
+```sh
+make lab-calls NODE=owlcni-worker
+```
+
+[lab/guides/01-hello-cni.md](lab/guides/01-hello-cni.md) walks through it.
 
 ## Repository layout
 
@@ -85,8 +104,8 @@ Start with [docs/design/README.md](docs/design/README.md).
 
 | # | Milestone | Done when |
 | --- | --- | --- |
-| 0 | **Foundations** (this tree) | `make lab` brings up 3 NotReady nodes and this README explains why |
-| 1 | Hello, CNI | A learner can read the exact runtime-to-plugin conversation for one pod |
+| 0 | Foundations | `make lab` brings up 3 NotReady nodes and this README explains why |
+| 1 | **Hello, CNI** (this tree) | A learner can read the exact runtime-to-plugin conversation for one pod |
 | 2 | Single-node pod networking | Two pods on one node ping each other; deleting them frees IPs and interfaces |
 | 3 | Observability core | Every pod has a trace with a span per step; failures show as failed spans |
 | 4 | Agent and multi-node | Pods on different nodes talk; `STATUS` is not ready until the agent is up |

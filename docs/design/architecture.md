@@ -1,6 +1,6 @@
 # Architecture: plugin, agent, owlctl
 
-**Status:** design only (Milestone 0).
+**Status:** the plugin answers CNI calls on its own (Milestone 1); agent and owlctl are design only.
 
 OwlCNI has three programs.
 
