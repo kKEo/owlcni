@@ -5,7 +5,7 @@ LDFLAGS := -X github.com/kKEo/owlcni/internal/buildinfo.Version=$(VERSION)
 BIN     := bin
 CMDS    := owlcni owlcni-agent owlctl
 
-.PHONY: help build test test-netns lint fmt tidy clean lab lab-status lab-reset lab-down lab-install lab-uninstall lab-calls
+.PHONY: help build test test-netns lint fmt tidy clean lab lab-status lab-reset lab-down lab-install lab-uninstall lab-calls lab-state test-cnitool
 
 help: ## Show this help
 	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
@@ -31,6 +31,12 @@ test-netns: ## Run the tests that need root and Linux, in a privileged container
 		-v "$(CURDIR)":/src -w /src \
 		-v owlcni-gomod:/go/pkg/mod -v owlcni-gocache:/root/.cache/go-build \
 		$(GO_IMAGE) sh -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq >/dev/null && apt-get install -y -qq iputils-ping iproute2 >/dev/null 2>&1 && go test -tags netns -count=1 $(NETNS_PKGS)'
+
+test-cnitool: ## Drive the plugin with cnitool, the reference CNI runtime, in a privileged container
+	docker run --rm --privileged \
+		-v "$(CURDIR)":/src -w /src \
+		-v owlcni-gomod:/go/pkg/mod -v owlcni-gocache:/root/.cache/go-build \
+		$(GO_IMAGE) ./lab/cnitool.sh
 
 lint: ## Run golangci-lint for this machine and for Linux, where the netlink code lives
 	golangci-lint run ./...
@@ -65,3 +71,6 @@ lab-uninstall: ## Remove owlcni and its config from the lab nodes
 
 lab-calls: ## Print every node's log of CNI calls (NODE=name for one node)
 	./lab/lab.sh calls $(NODE)
+
+lab-state: ## Show each node's leases, attachment records and bridge (NODE=name for one node)
+	./lab/lab.sh state $(NODE)
