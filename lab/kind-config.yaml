@@ -1,0 +1,20 @@
+# OwlCNI lab: one control plane and two workers, with kind's own CNI (kindnet)
+# switched off so that OwlCNI can be the only pod network.
+#
+# Without any CNI installed, the kubelet reports NetworkReady=false and every
+# node stays NotReady. That is the expected end state of Milestone 0.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: owlcni
+networking:
+  # Do not install kindnet. OwlCNI will provide pod networking instead.
+  disableDefaultCNI: true
+  # The cluster-wide pod range. The controller manager slices it into one
+  # /24 PodCIDR per node (see `kubectl get nodes -o wide` and
+  # .spec.podCIDR). OwlCNI's IPAM will allocate pod IPs from that slice.
+  podSubnet: "10.244.0.0/16"
+  serviceSubnet: "10.96.0.0/16"
+nodes:
+  - role: control-plane
+  - role: worker
+  - role: worker
