@@ -1,0 +1,14 @@
+# golangci-lint v2 configuration. Run with `make lint`.
+version: "2"
+
+linters:
+  # The "standard" set: errcheck, govet, ineffassign, staticcheck, unused.
+  default: standard
+  enable:
+    - misspell
+    - revive
+    - unconvert
+
+formatters:
+  enable:
+    - gofmt
