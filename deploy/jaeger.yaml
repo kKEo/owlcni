@@ -1,0 +1,59 @@
+# Jaeger for the lab: one pod that receives OwlCNI's traces and shows them.
+#
+# It uses the node's own network (hostNetwork) and runs on the control-plane
+# node. That way it works before pods can talk across nodes (Milestone 4):
+# every node can reach another node's address, so the plugin on any node can
+# send its spans to http://<control-plane node IP>:4318.
+#
+# Traces are kept in memory and are gone when the pod restarts. This is a lab
+# setup, not one for production.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: owlcni-system
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jaeger
+  namespace: owlcni-system
+  labels:
+    app: jaeger
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate # the ports are the node's own, so two pods cannot overlap
+  selector:
+    matchLabels:
+      app: jaeger
+  template:
+    metadata:
+      labels:
+        app: jaeger
+    spec:
+      hostNetwork: true
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: ""
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: jaeger
+          image: jaegertracing/jaeger:2.23.0
+          ports:
+            - name: otlp-http
+              containerPort: 4318 # the plugin sends spans here
+            - name: ui
+              containerPort: 16686 # the web UI and the query API
+          readinessProbe:
+            httpGet:
+              path: /
+              port: ui
+            periodSeconds: 2
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 512Mi

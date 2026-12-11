@@ -5,7 +5,9 @@
     {
       "type": "owlcni",
       "subnet": "POD_CIDR",
-      "bridge": "owl0"
+      "bridge": "owl0",
+      "otlpEndpoint": "OTLP_ENDPOINT",
+      "failStep": "FAIL_STEP"
     }
   ]
 }

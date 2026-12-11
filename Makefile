@@ -5,7 +5,7 @@ LDFLAGS := -X github.com/kKEo/owlcni/internal/buildinfo.Version=$(VERSION)
 BIN     := bin
 CMDS    := owlcni owlcni-agent owlctl
 
-.PHONY: help build test test-netns lint fmt tidy clean lab lab-status lab-reset lab-down lab-install lab-uninstall lab-calls lab-state test-cnitool
+.PHONY: help build test test-netns lint fmt tidy clean lab lab-status lab-reset lab-down lab-install lab-uninstall lab-calls lab-state lab-observe lab-events test-cnitool
 
 help: ## Show this help
 	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
@@ -65,8 +65,14 @@ lab-reset: ## Delete and recreate the lab
 lab-down: ## Delete the lab
 	./lab/lab.sh down
 
-lab-install: ## Build owlcni for the lab nodes and copy it and its config onto them
-	VERSION=$(VERSION) ./lab/lab.sh install
+lab-install: ## Build owlcni for the lab nodes and copy it and its config onto them (FAIL_STEP=name breaks one step)
+	VERSION=$(VERSION) OWLCNI_FAIL_STEP=$(FAIL_STEP) ./lab/lab.sh install
+
+lab-observe: ## Start Jaeger in the lab and send the plugin's traces to it
+	VERSION=$(VERSION) OWLCNI_FAIL_STEP=$(FAIL_STEP) ./lab/lab.sh observe
+
+lab-events: ## Print every node's event log, one line per step (NODE=name for one node)
+	./lab/lab.sh events $(NODE)
 
 lab-uninstall: ## Remove owlcni and its config from the lab nodes
 	./lab/lab.sh uninstall
