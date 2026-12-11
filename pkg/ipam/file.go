@@ -14,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/kKEo/owlcni/pkg/observe"
 )
 
 // DefaultDir is where leases live on a node. One file per address, so that
@@ -30,6 +32,21 @@ type File struct {
 	subnet *net.IPNet
 	// now is replaced in tests.
 	now func() time.Time
+
+	// Recorder gets one step per allocate and release. Nil records nothing.
+	Recorder *observe.Recorder
+}
+
+// Pool says how full the subnet is. It is the before and after state of the
+// allocator's events.
+type Pool struct {
+	Leased   int `json:"leased"`
+	Capacity int `json:"capacity"`
+	// IP is the address the step handed out or freed, when there is one.
+	IP string `json:"ip,omitempty"`
+	// Reused is true when Allocate found that the attachment already had a
+	// lease and returned it instead of taking a new address.
+	Reused bool `json:"reused,omitempty"`
 }
 
 // NewFile returns an allocator for subnet that stores its leases in dir.
@@ -137,7 +154,9 @@ func (f *File) read() ([]Lease, error) {
 }
 
 // Allocate implements Allocator. It hands out the lowest free address.
-func (f *File) Allocate(_ context.Context, containerID, ifName, pod string) (Lease, error) {
+//
+// Step: ipam.allocate, on the subnet. Before and after are the pool usage.
+func (f *File) Allocate(ctx context.Context, containerID, ifName, pod string) (Lease, error) {
 	unlock, err := f.lock()
 	if err != nil {
 		return Lease{}, err
@@ -148,28 +167,43 @@ func (f *File) Allocate(_ context.Context, containerID, ifName, pod string) (Lea
 	if err != nil {
 		return Lease{}, err
 	}
-	taken := make(map[string]bool, len(leases))
-	for _, l := range leases {
-		if l.ContainerID == containerID && l.IfName == ifName {
-			return l, nil
-		}
-		taken[l.IP.String()] = true
-	}
+	before := Pool{Leased: len(leases), Capacity: f.Capacity()}
 
-	// Offset 0 is the network address, 1 the gateway, size-1 the broadcast.
-	for i := uint32(2); i < f.size()-1; i++ {
-		ip := f.at(i)
-		if taken[ip.String()] {
-			continue
+	after := before
+	var lease Lease
+	err = f.Recorder.Step(ctx, "ipam.allocate", f.subnet.String(), before, func(context.Context) (any, error) {
+		taken := make(map[string]bool, len(leases))
+		for _, l := range leases {
+			if l.ContainerID == containerID && l.IfName == ifName {
+				lease = l
+				after.IP, after.Reused = l.IP.String(), true
+				return after, nil
+			}
+			taken[l.IP.String()] = true
 		}
-		l := Lease{IP: ip, ContainerID: containerID, IfName: ifName, Pod: pod, Time: f.now().UTC()}
-		if err := f.write(l); err != nil {
-			return Lease{}, err
+		// Offset 0 is the network address, 1 the gateway, size-1 the broadcast.
+		for i := uint32(2); i < f.size()-1; i++ {
+			ip := f.at(i)
+			if taken[ip.String()] {
+				continue
+			}
+			l := Lease{IP: ip, ContainerID: containerID, IfName: ifName, Pod: pod, Time: f.now().UTC()}
+			if err := f.write(l); err != nil {
+				return after, err
+			}
+			lease = l
+			after.Leased++
+			after.IP = ip.String()
+			return after, nil
 		}
-		return l, nil
+		return after, fmt.Errorf("%w %s (%d of %d leased): delete pods on this node or give it a larger subnet",
+			ErrExhausted, f.subnet, len(leases), f.Capacity())
+	})
+	if err != nil {
+		return Lease{}, err
 	}
-	return Lease{}, fmt.Errorf("%w %s (%d of %d leased): delete pods on this node or give it a larger subnet",
-		ErrExhausted, f.subnet, len(leases), f.Capacity())
+	f.Recorder.Metrics().SetPool(after.Leased, f.Capacity())
+	return lease, nil
 }
 
 // write stores a lease. It writes a temporary file and renames it, so that a
@@ -190,7 +224,9 @@ func (f *File) write(l Lease) error {
 }
 
 // Release implements Allocator.
-func (f *File) Release(_ context.Context, containerID, ifName string) error {
+//
+// Step: ipam.release, on the attachment. Before and after are the pool usage.
+func (f *File) Release(ctx context.Context, containerID, ifName string) error {
 	unlock, err := f.lock()
 	if err != nil {
 		return err
@@ -201,15 +237,23 @@ func (f *File) Release(_ context.Context, containerID, ifName string) error {
 	if err != nil {
 		return err
 	}
-	for _, l := range leases {
-		if l.ContainerID != containerID || l.IfName != ifName {
-			continue
+	before := Pool{Leased: len(leases), Capacity: f.Capacity()}
+	after := before
+	err = f.Recorder.Step(ctx, "ipam.release", containerID+"/"+ifName, before, func(context.Context) (any, error) {
+		for _, l := range leases {
+			if l.ContainerID != containerID || l.IfName != ifName {
+				continue
+			}
+			if err := os.Remove(f.path(l.IP)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return after, fmt.Errorf("remove lease %s: %w", f.path(l.IP), err)
+			}
+			after.Leased--
+			after.IP = l.IP.String()
 		}
-		if err := os.Remove(f.path(l.IP)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("remove lease %s: %w", f.path(l.IP), err)
-		}
-	}
-	return nil
+		return after, nil
+	})
+	f.Recorder.Metrics().SetPool(after.Leased, f.Capacity())
+	return err
 }
 
 // List implements Allocator.

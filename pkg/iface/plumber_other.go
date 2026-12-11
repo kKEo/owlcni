@@ -5,13 +5,16 @@ package iface
 import (
 	"context"
 	"net"
+
+	"github.com/kKEo/owlcni/pkg/observe"
 )
 
 // Plumber is the Linux-only part of this package. On other systems it exists
 // so that the project still builds and its unit tests run on a laptop; every
 // call that would touch the network returns ErrUnsupported.
 type Plumber struct {
-	Records Records
+	Records  Records
+	Recorder *observe.Recorder
 }
 
 // New returns a Plumber that keeps its attachment records in dir.

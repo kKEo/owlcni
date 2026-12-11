@@ -10,13 +10,29 @@ import (
 
 	"github.com/containernetworking/plugins/pkg/ns"
 	"github.com/vishvananda/netlink"
+
+	"github.com/kKEo/owlcni/pkg/observe"
 )
 
 // Plumber builds and removes pod attachments with netlink, the kernel
 // interface that the `ip` command uses too. Each method below can be read
 // next to the `ip` commands in its comments: they do the same thing.
+//
+// Every change goes through Recorder.Step. The step names are:
+//
+//	iface.bridge.ensure   create the bridge if needed, give it the gateway address, set it up
+//	iface.veth.create     create the veth pair, one end inside the pod
+//	iface.veth.plug       plug the host end into the bridge and set it up
+//	iface.pod.address     give the pod's interface its address
+//	iface.pod.up          set the pod's interface up
+//	iface.pod.route       add the pod's default route
+//	iface.record.save     write the attachment record
+//	iface.veth.delete     delete the host end, and with it the pod's end
+//	iface.record.delete   remove the attachment record
 type Plumber struct {
 	Records Records
+	// Recorder gets one step per change. Nil records nothing.
+	Recorder *observe.Recorder
 }
 
 // New returns a Plumber that keeps its attachment records in dir.
@@ -28,38 +44,43 @@ func New(dir string) *Plumber { return &Plumber{Records: Records{Dir: dir}} }
 //	ip link add owl0 type bridge
 //	ip addr replace 10.244.1.1/24 dev owl0
 //	ip link set owl0 up
-func (p *Plumber) EnsureBridge(_ context.Context, name string, gateway *net.IPNet, mtu int) (Link, error) {
-	link, err := netlink.LinkByName(name)
-	if isNotFound(err) {
-		attrs := netlink.NewLinkAttrs()
-		attrs.Name = name
-		attrs.MTU = mtu
-		// Left alone, a bridge takes over the lowest MAC of its ports, so
-		// its MAC would change as pods come and go and every pod would have
-		// to learn its gateway's MAC again. A MAC given at creation stays.
-		// It is derived from the gateway address (0a:58 plus the four bytes
-		// of the address), so it is also the same after a node restart.
-		attrs.HardwareAddr = BridgeMAC(gateway.IP)
-		// Another ADD may create the bridge between the lookup and here;
-		// "already exists" is then the result we wanted.
-		if err := netlink.LinkAdd(&netlink.Bridge{LinkAttrs: attrs}); err != nil && !errors.Is(err, syscall.EEXIST) {
-			return Link{}, fmt.Errorf("create bridge %s (is the plugin running as root?): %w", name, err)
+func (p *Plumber) EnsureBridge(ctx context.Context, name string, gateway *net.IPNet, mtu int) (Link, error) {
+	var out Link
+	err := p.Recorder.Step(ctx, "iface.bridge.ensure", name, describe(name), func(context.Context) (any, error) {
+		link, err := netlink.LinkByName(name)
+		if isNotFound(err) {
+			attrs := netlink.NewLinkAttrs()
+			attrs.Name = name
+			attrs.MTU = mtu
+			// Left alone, a bridge takes over the lowest MAC of its ports, so
+			// its MAC would change as pods come and go and every pod would have
+			// to learn its gateway's MAC again. A MAC given at creation stays.
+			// It is derived from the gateway address (0a:58 plus the four bytes
+			// of the address), so it is also the same after a node restart.
+			attrs.HardwareAddr = BridgeMAC(gateway.IP)
+			// Another ADD may create the bridge between the lookup and here;
+			// "already exists" is then the result we wanted.
+			if err := netlink.LinkAdd(&netlink.Bridge{LinkAttrs: attrs}); err != nil && !errors.Is(err, syscall.EEXIST) {
+				return describe(name), fmt.Errorf("create bridge %s (is the plugin running as root?): %w", name, err)
+			}
+			link, err = netlink.LinkByName(name)
 		}
-		link, err = netlink.LinkByName(name)
-	}
-	if err != nil {
-		return Link{}, fmt.Errorf("look up bridge %s: %w", name, err)
-	}
-	if link.Type() != "bridge" {
-		return Link{}, fmt.Errorf("interface %s exists but is a %s, not a bridge: remove it or set another \"bridge\" name in the OwlCNI config", name, link.Type())
-	}
-	if err := netlink.AddrReplace(link, &netlink.Addr{IPNet: gateway}); err != nil {
-		return Link{}, fmt.Errorf("give bridge %s the gateway address %s: %w", name, gateway, err)
-	}
-	if err := netlink.LinkSetUp(link); err != nil {
-		return Link{}, fmt.Errorf("set bridge %s up: %w", name, err)
-	}
-	return Link{Name: name, MAC: link.Attrs().HardwareAddr.String()}, nil
+		if err != nil {
+			return describe(name), fmt.Errorf("look up bridge %s: %w", name, err)
+		}
+		if link.Type() != "bridge" {
+			return describe(name), fmt.Errorf("interface %s exists but is a %s, not a bridge: remove it or set another \"bridge\" name in the OwlCNI config", name, link.Type())
+		}
+		if err := netlink.AddrReplace(link, &netlink.Addr{IPNet: gateway}); err != nil {
+			return describe(name), fmt.Errorf("give bridge %s the gateway address %s: %w", name, gateway, err)
+		}
+		if err := netlink.LinkSetUp(link); err != nil {
+			return describe(name), fmt.Errorf("set bridge %s up: %w", name, err)
+		}
+		out = Link{Name: name, MAC: link.Attrs().HardwareAddr.String()}
+		return describe(name), nil
+	})
+	return out, err
 }
 
 // Attach connects a pod's network namespace to the node bridge.
@@ -87,85 +108,113 @@ func (p *Plumber) Attach(ctx context.Context, req Request) (*Attachment, error) 
 		return nil, fmt.Errorf("open the pod's network namespace %s: %w", req.Netns, err)
 	}
 	defer func() { _ = podNS.Close() }()
+	pod := func() *LinkState { return describeIn(podNS, req.IfName) }
 
 	// The spec: ADD must fail when the interface name is taken in the pod.
-	err = podNS.Do(func(ns.NetNS) error {
-		if _, err := netlink.LinkByName(req.IfName); err == nil {
-			return fmt.Errorf("%w: %s in %s", ErrExists, req.IfName, req.Netns)
-		} else if !isNotFound(err) {
-			return fmt.Errorf("look up %s in the pod: %w", req.IfName, err)
+	// This only reads, so it is not a step.
+	if pod().Exists {
+		return nil, fmt.Errorf("%w: %s in %s", ErrExists, req.IfName, req.Netns)
+	}
+
+	hostName := HostVethName(req.ContainerID, req.IfName)
+	type pair struct {
+		Host *LinkState `json:"host"`
+		Pod  *LinkState `json:"pod"`
+	}
+	both := func() pair { return pair{Host: describe(hostName), Pod: pod()} }
+
+	// A veth pair is a virtual cable: one end stays on the node, the other
+	// is created directly inside the pod's namespace under its final name.
+	err = p.Recorder.Step(ctx, "iface.veth.create", hostName, both(), func(context.Context) (any, error) {
+		// A leftover host end from an attachment that was never cleaned up
+		// would make the creation fail with "file exists". It has no pod any
+		// more (the name check above passed), so remove it.
+		if old, err := netlink.LinkByName(hostName); err == nil {
+			_ = netlink.LinkDel(old)
 		}
-		return nil
+		attrs := netlink.NewLinkAttrs()
+		attrs.Name = hostName
+		attrs.MTU = mtu
+		veth := &netlink.Veth{
+			LinkAttrs:     attrs,
+			PeerName:      req.IfName,
+			PeerNamespace: netlink.NsFd(int(podNS.Fd())),
+		}
+		if err := netlink.LinkAdd(veth); err != nil {
+			return both(), fmt.Errorf("create veth pair %s <-> %s: %w", hostName, req.IfName, err)
+		}
+		return both(), nil
 	})
 	if err != nil {
 		return nil, err
 	}
-
-	hostName := HostVethName(req.ContainerID, req.IfName)
-	// A leftover host end from an attachment that was never cleaned up would
-	// make the creation below fail with "file exists". It has no pod any
-	// more (the name check above passed), so remove it.
-	if old, err := netlink.LinkByName(hostName); err == nil {
-		_ = netlink.LinkDel(old)
-	}
-
-	// A veth pair is a virtual cable: one end stays on the node, the other
-	// is created directly inside the pod's namespace under its final name.
-	attrs := netlink.NewLinkAttrs()
-	attrs.Name = hostName
-	attrs.MTU = mtu
-	veth := &netlink.Veth{
-		LinkAttrs:     attrs,
-		PeerName:      req.IfName,
-		PeerNamespace: netlink.NsFd(int(podNS.Fd())),
-	}
-	if err := netlink.LinkAdd(veth); err != nil {
-		return nil, fmt.Errorf("create veth pair %s <-> %s: %w", hostName, req.IfName, err)
-	}
 	// From here on, deleting the host end undoes everything: the kernel
 	// removes the other end of a veth pair together with it.
-	undo := func() {
-		if l, err := netlink.LinkByName(hostName); err == nil {
-			_ = netlink.LinkDel(l)
-		}
+	fail := func(err error) (*Attachment, error) {
+		_ = p.deleteVeth(ctx, hostName)
+		return nil, err
 	}
 
-	host, err := netlink.LinkByName(hostName)
-	if err != nil {
-		undo()
-		return nil, fmt.Errorf("look up the new host interface %s: %w", hostName, err)
-	}
-	br, err := netlink.LinkByName(req.Bridge)
-	if err != nil {
-		undo()
-		return nil, fmt.Errorf("look up bridge %s: %w", req.Bridge, err)
-	}
-	if err := netlink.LinkSetMaster(host, br); err != nil {
-		undo()
-		return nil, fmt.Errorf("plug %s into bridge %s: %w", hostName, req.Bridge, err)
-	}
-	if err := netlink.LinkSetUp(host); err != nil {
-		undo()
-		return nil, fmt.Errorf("set %s up: %w", hostName, err)
-	}
-
-	var podMAC string
-	err = podNS.Do(func(ns.NetNS) error {
-		pod, err := netlink.LinkByName(req.IfName)
+	var hostMAC string
+	err = p.Recorder.Step(ctx, "iface.veth.plug", hostName, describe(hostName), func(context.Context) (any, error) {
+		host, err := netlink.LinkByName(hostName)
 		if err != nil {
-			return fmt.Errorf("look up %s in the pod: %w", req.IfName, err)
+			return describe(hostName), fmt.Errorf("look up the new host interface %s: %w", hostName, err)
 		}
-		podMAC = pod.Attrs().HardwareAddr.String()
-		if err := netlink.AddrAdd(pod, &netlink.Addr{IPNet: req.Address}); err != nil {
+		hostMAC = host.Attrs().HardwareAddr.String()
+		br, err := netlink.LinkByName(req.Bridge)
+		if err != nil {
+			return describe(hostName), fmt.Errorf("look up bridge %s: %w", req.Bridge, err)
+		}
+		if err := netlink.LinkSetMaster(host, br); err != nil {
+			return describe(hostName), fmt.Errorf("plug %s into bridge %s: %w", hostName, req.Bridge, err)
+		}
+		if err := netlink.LinkSetUp(host); err != nil {
+			return describe(hostName), fmt.Errorf("set %s up: %w", hostName, err)
+		}
+		return describe(hostName), nil
+	})
+	if err != nil {
+		return fail(err)
+	}
+
+	// inPod runs one netlink change on the pod's interface, inside the pod's
+	// namespace, as a step.
+	inPod := func(step string, change func(link netlink.Link) error) error {
+		return p.Recorder.Step(ctx, step, req.IfName, pod(), func(context.Context) (any, error) {
+			err := podNS.Do(func(ns.NetNS) error {
+				link, err := netlink.LinkByName(req.IfName)
+				if err != nil {
+					return fmt.Errorf("look up %s in the pod: %w", req.IfName, err)
+				}
+				return change(link)
+			})
+			return pod(), err
+		})
+	}
+	err = inPod("iface.pod.address", func(link netlink.Link) error {
+		if err := netlink.AddrAdd(link, &netlink.Addr{IPNet: req.Address}); err != nil {
 			return fmt.Errorf("give %s the address %s: %w", req.IfName, req.Address, err)
 		}
-		if err := netlink.LinkSetUp(pod); err != nil {
+		return nil
+	})
+	if err != nil {
+		return fail(err)
+	}
+	err = inPod("iface.pod.up", func(link netlink.Link) error {
+		if err := netlink.LinkSetUp(link); err != nil {
 			return fmt.Errorf("set %s up in the pod: %w", req.IfName, err)
 		}
-		// The default route can only be added once the interface is up and
-		// has an address that makes the gateway reachable.
+		return nil
+	})
+	if err != nil {
+		return fail(err)
+	}
+	// The default route can only be added once the interface is up and has
+	// an address that makes the gateway reachable.
+	err = inPod("iface.pod.route", func(link netlink.Link) error {
 		route := &netlink.Route{
-			LinkIndex: pod.Attrs().Index,
+			LinkIndex: link.Attrs().Index,
 			Dst:       &net.IPNet{IP: net.IPv4zero, Mask: net.CIDRMask(0, 32)},
 			Gw:        req.Gateway,
 		}
@@ -175,8 +224,7 @@ func (p *Plumber) Attach(ctx context.Context, req Request) (*Attachment, error) 
 		return nil
 	})
 	if err != nil {
-		undo()
-		return nil, err
+		return fail(err)
 	}
 
 	att := &Attachment{
@@ -184,18 +232,40 @@ func (p *Plumber) Attach(ctx context.Context, req Request) (*Attachment, error) 
 		IfName:      req.IfName,
 		Netns:       req.Netns,
 		Bridge:      bridge,
-		Host:        Link{Name: hostName, MAC: host.Attrs().HardwareAddr.String()},
-		Pod:         Link{Name: req.IfName, MAC: podMAC, Sandbox: req.Netns},
+		Host:        Link{Name: hostName, MAC: hostMAC},
+		Pod:         Link{Name: req.IfName, MAC: pod().MAC, Sandbox: req.Netns},
 		Address:     req.Address.String(),
 		Gateway:     req.Gateway.String(),
 		MTU:         mtu,
 		Time:        time.Now().UTC(),
 	}
-	if err := p.Records.Save(att); err != nil {
-		undo()
-		return nil, err
+	err = p.Recorder.Step(ctx, "iface.record.save", p.Records.path(req.ContainerID, req.IfName), nil, func(context.Context) (any, error) {
+		return att, p.Records.Save(att)
+	})
+	if err != nil {
+		return fail(err)
 	}
 	return att, nil
+}
+
+// deleteVeth removes the host end of a veth pair, and with it the pod's end.
+// A missing interface is not an error.
+func (p *Plumber) deleteVeth(ctx context.Context, hostName string) error {
+	return p.Recorder.Step(ctx, "iface.veth.delete", hostName, describe(hostName), func(context.Context) (any, error) {
+		link, err := netlink.LinkByName(hostName)
+		switch {
+		case isNotFound(err):
+			// Already gone, for example because the runtime deleted the
+			// pod's namespace first: that removes both ends of the pair.
+		case err != nil:
+			return describe(hostName), fmt.Errorf("look up host interface %s: %w", hostName, err)
+		default:
+			if err := netlink.LinkDel(link); err != nil && !isNotFound(err) {
+				return describe(hostName), fmt.Errorf("delete host interface %s: %w", hostName, err)
+			}
+		}
+		return describe(hostName), nil
+	})
 }
 
 // Detach removes an attachment. It succeeds when the interface, the pod's
@@ -205,42 +275,23 @@ func (p *Plumber) Attach(ctx context.Context, req Request) (*Attachment, error) 
 //	ip link del owl1a2b3c4d5e6
 //
 // The bridge stays: other pods use it.
-func (p *Plumber) Detach(_ context.Context, containerID, ifName string) error {
-	hostName := HostVethName(containerID, ifName)
-	link, err := netlink.LinkByName(hostName)
-	switch {
-	case isNotFound(err):
-		// Already gone, for example because the runtime deleted the pod's
-		// namespace first: that removes both ends of the pair.
-	case err != nil:
-		return fmt.Errorf("look up host interface %s: %w", hostName, err)
-	default:
-		if err := netlink.LinkDel(link); err != nil && !isNotFound(err) {
-			return fmt.Errorf("delete host interface %s: %w", hostName, err)
-		}
+func (p *Plumber) Detach(ctx context.Context, containerID, ifName string) error {
+	if err := p.deleteVeth(ctx, HostVethName(containerID, ifName)); err != nil {
+		return err
 	}
-	return p.Records.Delete(containerID, ifName)
+	path := p.Records.path(containerID, ifName)
+	before, _ := p.Records.Load(containerID, ifName)
+	return p.Recorder.Step(ctx, "iface.record.delete", path, before, func(context.Context) (any, error) {
+		return nil, p.Records.Delete(containerID, ifName)
+	})
 }
 
 // Inspect reads the live state of an attachment from the kernel. netns may be
 // empty or point to a namespace that no longer exists.
 func (p *Plumber) Inspect(_ context.Context, containerID, ifName, netns string) (*State, error) {
 	st := &State{HostVeth: HostVethName(containerID, ifName)}
-
-	host, err := netlink.LinkByName(st.HostVeth)
-	switch {
-	case isNotFound(err):
-	case err != nil:
-		return nil, fmt.Errorf("look up host interface %s: %w", st.HostVeth, err)
-	default:
-		st.HostExists = true
-		st.HostUp = host.Attrs().Flags&net.FlagUp != 0
-		if idx := host.Attrs().MasterIndex; idx != 0 {
-			if master, err := netlink.LinkByIndex(idx); err == nil {
-				st.HostMaster = master.Attrs().Name
-			}
-		}
-	}
+	host := describe(st.HostVeth)
+	st.HostExists, st.HostUp, st.HostMaster = host.Exists, host.Up, host.Master
 
 	if netns == "" {
 		return st, nil
@@ -256,25 +307,14 @@ func (p *Plumber) Inspect(_ context.Context, containerID, ifName, netns string) 
 	defer func() { _ = podNS.Close() }()
 	st.NetnsExists = true
 
+	pod := describeIn(podNS, ifName)
+	st.PodExists, st.PodUp, st.PodMAC, st.PodAddresses = pod.Exists, pod.Up, pod.MAC, pod.Addresses
 	err = podNS.Do(func(ns.NetNS) error {
-		pod, err := netlink.LinkByName(ifName)
-		if isNotFound(err) {
+		link, err := netlink.LinkByName(ifName)
+		if err != nil {
 			return nil
 		}
-		if err != nil {
-			return fmt.Errorf("look up %s in the pod: %w", ifName, err)
-		}
-		st.PodExists = true
-		st.PodUp = pod.Attrs().Flags&net.FlagUp != 0
-		st.PodMAC = pod.Attrs().HardwareAddr.String()
-		addrs, err := netlink.AddrList(pod, netlink.FAMILY_V4)
-		if err != nil {
-			return fmt.Errorf("list the addresses of %s in the pod: %w", ifName, err)
-		}
-		for _, a := range addrs {
-			st.PodAddresses = append(st.PodAddresses, a.IPNet.String())
-		}
-		routes, err := netlink.RouteList(pod, netlink.FAMILY_V4)
+		routes, err := netlink.RouteList(link, netlink.FAMILY_V4)
 		if err != nil {
 			return fmt.Errorf("list the routes of %s in the pod: %w", ifName, err)
 		}
@@ -294,6 +334,53 @@ func (p *Plumber) Inspect(_ context.Context, containerID, ifName, netns string) 
 // Record returns the stored record of an attachment, or nil when there is none.
 func (p *Plumber) Record(containerID, ifName string) (*Attachment, error) {
 	return p.Records.Load(containerID, ifName)
+}
+
+// describe reads the state of an interface in the current namespace. It
+// never fails: what cannot be read is left out, and a missing interface has
+// Exists false.
+func describe(name string) *LinkState {
+	st := &LinkState{Name: name}
+	link, err := netlink.LinkByName(name)
+	if err != nil {
+		return st
+	}
+	attrs := link.Attrs()
+	st.Exists = true
+	st.Up = attrs.Flags&net.FlagUp != 0
+	st.MAC = attrs.HardwareAddr.String()
+	st.MTU = attrs.MTU
+	if attrs.MasterIndex != 0 {
+		if master, err := netlink.LinkByIndex(attrs.MasterIndex); err == nil {
+			st.Master = master.Attrs().Name
+		}
+	}
+	if addrs, err := netlink.AddrList(link, netlink.FAMILY_V4); err == nil {
+		for _, a := range addrs {
+			st.Addresses = append(st.Addresses, a.IPNet.String())
+		}
+	}
+	if routes, err := netlink.RouteList(link, netlink.FAMILY_V4); err == nil {
+		for _, r := range routes {
+			switch {
+			case r.Gw != nil && isDefault(r.Dst):
+				st.Routes = append(st.Routes, "default via "+r.Gw.String())
+			case r.Dst != nil:
+				st.Routes = append(st.Routes, r.Dst.String())
+			}
+		}
+	}
+	return st
+}
+
+// describeIn is describe for an interface inside a pod's namespace.
+func describeIn(podNS ns.NetNS, name string) *LinkState {
+	st := &LinkState{Name: name}
+	_ = podNS.Do(func(ns.NetNS) error {
+		st = describe(name)
+		return nil
+	})
+	return st
 }
 
 // isDefault tells whether a route destination means "everything". A nil

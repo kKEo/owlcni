@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"github.com/kKEo/owlcni/pkg/observe"
 )
 
 func newFile(t *testing.T, cidr string) *File {
@@ -128,6 +130,50 @@ func TestConcurrentAllocatorsNeverShareAnAddress(t *testing.T) {
 			t.Fatalf("address %s was handed out twice", ip)
 		}
 		seen[ip] = true
+	}
+}
+
+func TestAllocateAndReleaseAreRecordedAsSteps(t *testing.T) {
+	ctx := context.Background()
+	f := newFile(t, "10.244.1.0/29")
+	sink := &observe.MemorySink{}
+	rec, err := observe.New(ctx, observe.Config{Sink: sink})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Recorder = rec
+
+	if _, err := f.Allocate(ctx, "c1", "eth0", "default/web-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Allocate(ctx, "c1", "eth0", "default/web-1"); err != nil { // same attachment again
+		t.Fatal(err)
+	}
+	if err := f.Release(ctx, "c1", "eth0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Release(ctx, "c1", "eth0"); err != nil { // nothing left to release
+		t.Fatal(err)
+	}
+
+	want := []struct {
+		step          string
+		before, after Pool
+	}{
+		{"ipam.allocate", Pool{Leased: 0, Capacity: 5}, Pool{Leased: 1, Capacity: 5, IP: "10.244.1.2"}},
+		{"ipam.allocate", Pool{Leased: 1, Capacity: 5}, Pool{Leased: 1, Capacity: 5, IP: "10.244.1.2", Reused: true}},
+		{"ipam.release", Pool{Leased: 1, Capacity: 5}, Pool{Leased: 0, Capacity: 5, IP: "10.244.1.2"}},
+		{"ipam.release", Pool{Leased: 0, Capacity: 5}, Pool{Leased: 0, Capacity: 5}},
+	}
+	events := sink.Events()
+	if len(events) != len(want) {
+		t.Fatalf("%d events; want %d: %v", len(events), len(want), sink.Steps())
+	}
+	for i, w := range want {
+		e := events[i]
+		if e.Step != w.step || e.Before != w.before || e.After != w.after || e.Result != "ok" {
+			t.Errorf("event %d = %s %+v -> %+v (%s); want %s %+v -> %+v", i, e.Step, e.Before, e.After, e.Result, w.step, w.before, w.after)
+		}
 	}
 }
 

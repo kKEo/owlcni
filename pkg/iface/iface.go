@@ -75,6 +75,20 @@ type State struct {
 	DefaultGateway string   `json:"default_gateway,omitempty"`
 }
 
+// LinkState is how one interface looks at one moment. Steps record it before
+// and after they change something, so an event shows the difference, for
+// example "eth0: down, no address" becoming "eth0: up, 10.244.1.5/24".
+type LinkState struct {
+	Name      string   `json:"name"`
+	Exists    bool     `json:"exists"`
+	Up        bool     `json:"up,omitempty"`
+	MAC       string   `json:"mac,omitempty"`
+	MTU       int      `json:"mtu,omitempty"`
+	Master    string   `json:"master,omitempty"` // bridge the interface is plugged into
+	Addresses []string `json:"addresses,omitempty"`
+	Routes    []string `json:"routes,omitempty"` // routes that leave through the interface
+}
+
 // HostVethName returns the name of the node's end of the veth pair for an
 // attachment. It is derived from the container ID and the interface name, so
 // DEL can find the interface again without any stored state. Linux limits
