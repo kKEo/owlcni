@@ -19,14 +19,23 @@ up() {
     echo "lab: cluster '${CLUSTER}' already exists"
   else
     # No --wait: with no CNI the nodes never become Ready, so waiting would only time out.
-    kind create cluster --name "${CLUSTER}" --config "${CONFIG}" "${IMAGE_ARGS[@]}"
+    # The ${A[@]+...} form keeps an empty array from tripping `set -u` on
+    # bash 3.2, the version macOS ships.
+    kind create cluster --name "${CLUSTER}" --config "${CONFIG}" ${IMAGE_ARGS[@]+"${IMAGE_ARGS[@]}"}
   fi
   echo "lab: waiting for all 3 nodes to register"
+  n=0
   for _ in $(seq 1 60); do
-    n=$(kubectl --context "${CTX}" get nodes --no-headers 2>/dev/null | wc -l)
+    n=$(kubectl --context "${CTX}" get nodes --no-headers 2>/dev/null | wc -l | tr -d ' ')
     [[ "${n}" -ge 3 ]] && break
     sleep 2
   done
+  if [[ "${n}" -lt 3 ]]; then
+    echo "lab: only ${n} of 3 nodes registered after 2 minutes." >&2
+    echo "lab: check that Docker has enough memory (4 GB or more), look at 'docker ps' and" >&2
+    echo "lab: 'docker logs ${CLUSTER}-worker', then run 'make lab-reset' to start again." >&2
+    exit 1
+  fi
   status
 }
 
