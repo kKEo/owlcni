@@ -4,9 +4,10 @@ OwlCNI is a Kubernetes CNI plugin built for learning. Every action it takes on
 a node can be seen, traced back to the pod that caused it, and explained.
 Clarity comes first; performance and feature breadth come second.
 
-> **Status: Milestone 2, single-node pod networking.** Pods get their own
-> address and pods on the same node reach each other. Pods on different nodes
-> do not yet: that needs the agent (Milestone 4). See the [milestones](#milestones).
+> **Status: Milestone 3, observability core.** Pods on the same node reach
+> each other, and every step OwlCNI takes for a pod is a span in a trace and a
+> line in an event log. Pods on different nodes do not reach each other yet:
+> that needs the agent (Milestone 4). See the [milestones](#milestones).
 
 ## Prerequisites
 
@@ -27,6 +28,8 @@ make lab-status   # nodes, their PodCIDRs, and the kubelet's reason for (Not)Rea
 make lab-install  # copy owlcni and its config onto the nodes: they turn Ready
 make lab-calls    # every CNI call the runtime made, as JSON
 make lab-state    # each node's leases, attachment records and bridge
+make lab-observe  # start Jaeger in the lab and send the plugin's traces to it
+make lab-events   # every step OwlCNI took, with the state before and after
 make lab-down     # delete the cluster
 ```
 
@@ -95,6 +98,22 @@ because no node has a route to another node's pod range. Pods that need the
 API server or DNS across nodes may therefore not become ready. Routes
 arrive with the agent in Milestone 4.
 
+## Lab: watching OwlCNI work
+
+`make lab-observe` starts Jaeger in the lab and tells the plugin on every node
+to send its traces there. From then on each `ADD`, `DEL` and `CHECK` is one
+trace with a span per step (`ipam.allocate`, `iface.veth.create`, ...), and
+`make lab-events` prints the same steps with the state before and after.
+
+To see a failure, break one step on purpose:
+
+```sh
+make lab-install FAIL_STEP=iface.pod.route   # every ADD now fails at that step
+make lab-install                             # switch the fault off again
+```
+
+[lab/guides/03-observability.md](lab/guides/03-observability.md) walks through it.
+
 ## Repository layout
 
 ```
@@ -120,8 +139,8 @@ Start with [docs/design/README.md](docs/design/README.md).
 | --- | --- | --- |
 | 0 | Foundations | `make lab` brings up 3 NotReady nodes and this README explains why |
 | 1 | Hello, CNI | A learner can read the exact runtime-to-plugin conversation for one pod |
-| 2 | **Single-node pod networking** (this tree) | Two pods on one node ping each other; deleting them frees IPs and interfaces |
-| 3 | Observability core | Every pod has a trace with a span per step; failures show as failed spans |
+| 2 | Single-node pod networking | Two pods on one node ping each other; deleting them frees IPs and interfaces |
+| 3 | **Observability core** (this tree) | Every pod has a trace with a span per step; failures show as failed spans |
 | 4 | Agent and multi-node | Pods on different nodes talk; `STATUS` is not ready until the agent is up |
 | 5 | owlctl and the packet path | `owlctl explain pod/web-1` prints the full story with trace links |
 | 6 | Alternative dataplanes | The same tests pass on static routes and VXLAN |

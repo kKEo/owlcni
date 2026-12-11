@@ -1,6 +1,6 @@
 # pkg/iface: bridge, veth and netns
 
-**Status:** built in Milestone 2 (`pkg/iface`). Spans and events arrive in Milestone 3.
+**Status:** built in Milestone 2 (`pkg/iface`); steps and events since Milestone 3.
 
 Plumbs a pod into the node:
 
@@ -42,3 +42,22 @@ the same as the reference `bridge` plugin, so the two can be read side by side.
 - `Attach` fails with `ErrExists` when the pod already has the interface, as
   the spec requires, and touches nothing in that case.
 - Tests that need root carry the build tag `netns` (`make test-netns`).
+
+## Steps (Milestone 3)
+
+| Step | What changes | Object |
+| --- | --- | --- |
+| `iface.bridge.ensure` | create the bridge if needed, gateway address, up | bridge |
+| `iface.veth.create` | create the veth pair, one end inside the pod | host veth |
+| `iface.veth.plug` | plug the host end into the bridge, set it up | host veth |
+| `iface.pod.address` | add the pod's address | pod interface |
+| `iface.pod.up` | set the pod's interface up | pod interface |
+| `iface.pod.route` | add the pod's default route | pod interface |
+| `iface.record.save` | write the attachment record | record file |
+| `iface.veth.delete` | delete the host end, and with it the pod's end | host veth |
+| `iface.record.delete` | remove the attachment record | record file |
+
+Before and after are a `LinkState`: exists, up, MAC, MTU, master, addresses
+and routes, read from the kernel around the change. A failed `ADD` shows
+`iface.veth.delete` twice: once as the rollback inside `Attach`, once from the
+verb's own cleanup, which finds nothing left to delete.

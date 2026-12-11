@@ -1,6 +1,6 @@
 # pkg/cni: spec, verbs and versions
 
-**Status:** `ADD`, `DEL` and `CHECK` are real, every call is logged (Milestone 2). `GC` and a `STATUS` that depends on the agent arrive in Milestone 4.
+**Status:** `ADD`, `DEL` and `CHECK` are real, logged and traced (Milestone 3). `GC` and a `STATUS` that depends on the agent arrive in Milestone 4.
 
 OwlCNI targets [CNI spec 1.1.0](https://github.com/containernetworking/cni/blob/main/SPEC.md)
 and also answers for 1.0.0. The verbs a 1.1.0 plugin handles:
@@ -62,3 +62,15 @@ The verb logic is in `pkg/cni/verbs.go`.
 - The verbs reach the kernel through the `Plumber` interface, so the unit
   tests run them against a fake on any system; `make test-netns` and
   `make test-cnitool` run them for real.
+
+## As built (Milestone 3)
+
+- `ADD`, `DEL` and `CHECK` start one trace each (`observed` in `verbs.go`).
+  `STATUS` is not traced: the runtime polls it every few seconds.
+- New config keys: `otlpEndpoint` (where traces go; empty means nowhere),
+  `eventFile` and `failStep` (one step that fails on purpose).
+- The call log line carries the `trace_id`, so a call leads to its events and
+  to its trace in Jaeger.
+- A recorder that cannot be set up, an event log that cannot be written and a
+  collector that cannot be reached never fail the call; each prints what to do
+  on stderr.

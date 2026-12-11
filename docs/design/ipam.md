@@ -1,6 +1,6 @@
 # pkg/ipam: pod IP allocation
 
-**Status:** built in Milestone 2 (`pkg/ipam/file.go`). Events arrive in Milestone 3.
+**Status:** built in Milestone 2 (`pkg/ipam/file.go`); steps and events since Milestone 3.
 
 Allocates one IPv4 address per pod. In Milestone 2 the range is static, set in
 the CNI config. From Milestone 4 the agent reads the node's PodCIDR (a /24
@@ -20,7 +20,9 @@ type Allocator interface {
 
 - One JSON file per lease under `/var/lib/owlcni/ipam/<ip>.json`, holding the
   container ID, interface, pod name and time. A learner can `ls` and `cat` it.
-- Every allocate and release is an event with the pool usage before and after.
+- Every allocate and release is a step (`ipam.allocate`, `ipam.release`) with
+  the pool usage before and after. An allocate that finds an existing lease
+  says `"reused": true`; a release with nothing to free still leaves an event.
 
 ## Decisions
 

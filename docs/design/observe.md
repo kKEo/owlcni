@@ -1,6 +1,6 @@
 # pkg/observe: traces, events, metrics
 
-**Status:** design only. Built in Milestone 3. Every other module calls it.
+**Status:** traces and events built in Milestone 3; the metric set exists and is served by the agent from Milestone 4. Every other module calls it.
 
 | Layer | Answers | Output |
 | --- | --- | --- |
@@ -8,12 +8,15 @@
 | Events | What exactly changed on the node? | JSON lines in `/var/log/owlcni/events.jsonl` |
 | Metrics | How is the network behaving over time? | Prometheus metrics from the agent |
 
-## Event shape (draft)
+## Event shape
 
 ```json
 {"time": "...", "trace_id": "...", "span_id": "...", "verb": "ADD",
- "pod": "default/web-1", "netns": "/var/run/netns/cni-...", "step": "ipam.allocate",
- "object": "10.244.1.5", "before": null, "after": {...}, "result": "ok"}
+ "pod": "default/web-1", "container_id": "...", "netns": "/var/run/netns/cni-...",
+ "step": "ipam.allocate", "object": "10.244.1.0/24",
+ "before": {"leased": 0, "capacity": 253},
+ "after": {"leased": 1, "capacity": 253, "ip": "10.244.1.2"},
+ "result": "ok", "duration_ms": 0.39}
 ```
 
 ## Rules
@@ -22,3 +25,36 @@
 - A failed step closes its span with the error, the step and the partial state.
 - Span export is asynchronous and never blocks the kubelet's call.
 - `--explain` mode emits the events a step would produce and changes nothing.
+
+## As built (Milestone 3)
+
+- `Recorder.Step(ctx, name, object, before, fn)` is the one entry point. `fn`
+  returns the state after the step. One step gives one span, one event and
+  one measurement. A nil `*Recorder` only runs `fn`, so modules need no setup
+  in tests.
+- `Recorder.StartCall` opens the root span `CNI <verb>`; the call's verb, pod,
+  container and netns travel in the context, so one recorder can serve many
+  calls (the agent, from Milestone 4).
+- A failed step: span status `Error` with the error recorded on it, attributes
+  `owlcni.step`, `owlcni.object`, `owlcni.before` and `owlcni.after` (the
+  partial state), and an event with `"result": "error"`.
+- Spans are always created, so events always carry IDs. They are exported
+  over OTLP/HTTP only when `otlpEndpoint` is set.
+- **Export is not asynchronous yet.** The plugin is a short process, so it
+  sends its spans just before it exits and waits at most 500 ms
+  (`FlushTimeout`), with no retry. A collector that is down costs each call up
+  to that long. The agent takes over the export in Milestone 4.
+- Measured cost with no collector: about 5 ms per `ADD` (12 ms instead of
+  7 ms in `TestObservabilityOverhead`), most of it the extra kernel reads for
+  the before and after state.
+- `failStep: <step name>` makes that step fail without running. The error
+  says that it was asked for.
+- Metrics (`metrics.go`, own registry): `owlcni_cni_calls_total{verb,result}`,
+  `owlcni_cni_call_duration_seconds{verb}`,
+  `owlcni_step_duration_seconds{step}`, `owlcni_step_errors_total{step}`,
+  `owlcni_ipam_addresses_leased`, `owlcni_ipam_addresses_capacity`. The plugin
+  does not create them: a process that lives for one call has nobody to
+  scrape it.
+- The lab's Jaeger (`deploy/jaeger.yaml`) is one `hostNetwork` pod on the
+  control-plane node, because pods cannot talk across nodes before
+  Milestone 4. Its query API is `/api/v3/...` on port 16686.

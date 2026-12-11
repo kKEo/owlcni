@@ -8,3 +8,4 @@ find out why" exercises in Milestone 7.
 | README, "Lab: why the nodes stay NotReady" | 0, Foundations |
 | [01-hello-cni.md](01-hello-cni.md) | 1, Hello, CNI |
 | [02-single-node.md](02-single-node.md) | 2, Single-node pod networking |
+| [03-observability.md](03-observability.md) | 3, Observability core |
