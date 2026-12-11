@@ -9,7 +9,12 @@ import (
 	"strings"
 	"testing"
 
+	"go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+
 	"github.com/kKEo/owlcni/pkg/iface"
+	"github.com/kKEo/owlcni/pkg/observe"
 )
 
 // fakePlumber stands in for the kernel: it remembers attachments in a map, so
@@ -78,7 +83,7 @@ func newNode(t *testing.T) *node {
 	t.Helper()
 	n := &node{dir: t.TempDir(), fake: &fakePlumber{attached: map[string]*iface.Attachment{}}}
 	orig := newPlumber
-	newPlumber = func(string) Plumber { return n.fake }
+	newPlumber = func(string, *observe.Recorder) Plumber { return n.fake }
 	t.Cleanup(func() { newPlumber = orig })
 	return n
 }
@@ -352,6 +357,89 @@ func TestCallLogHoldsTheConversation(t *testing.T) {
 	}
 	if err := json.Unmarshal(r.Stdout, &out); err != nil || out["cniVersion"] != "1.1.0" {
 		t.Errorf("stdout = %s (%v)", r.Stdout, err)
+	}
+}
+
+func TestEveryCallLeavesEventsOfOneTrace(t *testing.T) {
+	n := newNode(t)
+	cfg := n.conf("1.1.0", "10.244.1.0/24", "")
+
+	// The fake plumber records no steps, so only the IPAM steps show here.
+	// The full list, with the real plumber, is checked in netns_test.go.
+	add := runPlugin(t, "ADD", cfg)
+	if got := add.steps(); got != "ipam.allocate" {
+		t.Errorf("ADD steps = %q", got)
+	}
+	e := add.events[0]
+	if e.Verb != "ADD" || e.Pod != "default/web-1" || e.ContainerID != "abc123" || e.Object != "10.244.1.0/24" {
+		t.Errorf("event = %+v", e)
+	}
+	if len(e.TraceID) != 32 || e.TraceID != add.record.TraceID {
+		t.Errorf("event trace %q and call log trace %q must be the same 32 hex digits", e.TraceID, add.record.TraceID)
+	}
+
+	if got := runPlugin(t, "DEL", cfg).steps(); got != "ipam.release" {
+		t.Errorf("DEL steps = %q", got)
+	}
+	if c := runPlugin(t, "STATUS", cfg); len(c.events) != 0 || c.record.TraceID != "" {
+		t.Errorf("STATUS must not be traced: %d events, trace %q", len(c.events), c.record.TraceID)
+	}
+}
+
+func TestFailedAddShowsItsRollbackInTheEvents(t *testing.T) {
+	n := newNode(t)
+	n.fake.attachErr = errors.New("operation not permitted")
+	c := runPlugin(t, "ADD", n.conf("1.1.0", "10.244.1.0/24", ""))
+	if got := c.steps(); got != "ipam.allocate ipam.release" {
+		t.Errorf("steps = %q; want the allocation and then its rollback", got)
+	}
+}
+
+func TestFailStep(t *testing.T) {
+	n := newNode(t)
+	c := runPlugin(t, "ADD", n.conf("1.1.0", "10.244.1.0/24", `,"failStep":"ipam.allocate"`))
+	if c.exit == 0 {
+		t.Fatalf("ADD succeeded although ipam.allocate was told to fail: %s", c.stdout)
+	}
+	if got := c.steps(); got != "ipam.allocate!" {
+		t.Errorf("steps = %q", got)
+	}
+	if !strings.Contains(c.stdout, "failStep") {
+		t.Errorf("the error does not say that the failure was asked for: %s", c.stdout)
+	}
+	if l := n.leases(t); len(l) != 0 {
+		t.Errorf("leases left: %v", l)
+	}
+}
+
+func TestSpansOfOneAdd(t *testing.T) {
+	n := newNode(t)
+	spans := tracetest.NewSpanRecorder()
+	orig := newRecorder
+	newRecorder = func(ctx context.Context, cfg observe.Config) (*observe.Recorder, error) {
+		cfg.TracerOptions = append(cfg.TracerOptions, sdktrace.WithSpanProcessor(spans))
+		return orig(ctx, cfg)
+	}
+	t.Cleanup(func() { newRecorder = orig })
+
+	n.fake.attachErr = errors.New("operation not permitted")
+	runPlugin(t, "ADD", n.conf("1.1.0", "10.244.1.0/24", ""))
+
+	var names []string
+	for _, s := range spans.Ended() {
+		names = append(names, s.Name())
+	}
+	if got := strings.Join(names, ", "); got != "ipam.allocate, ipam.release, CNI ADD" {
+		t.Fatalf("spans = %s", got)
+	}
+	root := spans.Ended()[2]
+	if root.Status().Code != codes.Error {
+		t.Errorf("the call failed but its span has status %v", root.Status().Code)
+	}
+	for _, a := range root.Attributes() {
+		if a.Key == "k8s.pod" && a.Value.AsString() != "default/web-1" {
+			t.Errorf("k8s.pod = %q", a.Value.AsString())
+		}
 	}
 }
 

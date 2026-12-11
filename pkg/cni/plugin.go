@@ -31,6 +31,7 @@ const (
 func Run(about string) int {
 	start := time.Now()
 	verb := os.Getenv("CNI_COMMAND")
+	lastTraceID = ""
 	if verb == "" {
 		// Somebody ran the binary by hand. Do not wait for a config on stdin:
 		// say what this program is and how it is meant to be called.

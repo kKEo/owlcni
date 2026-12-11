@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 
 	"github.com/containernetworking/cni/pkg/types"
 
 	"github.com/kKEo/owlcni/pkg/iface"
+	"github.com/kKEo/owlcni/pkg/observe"
 )
 
 // DefaultDataDir is where OwlCNI keeps its state on a node: leases in
@@ -37,6 +39,28 @@ type NetConf struct {
 	// DataDir is where leases and attachment records are kept. Empty means
 	// DefaultDataDir.
 	DataDir string `json:"dataDir,omitempty"`
+	// OTLPEndpoint is the base URL of an OTLP/HTTP trace collector such as
+	// Jaeger, for example "http://172.18.0.2:4318". Empty means: traces are
+	// not exported. Events are written either way.
+	OTLPEndpoint string `json:"otlpEndpoint,omitempty"`
+	// EventFile is where events are written. Empty means
+	// observe.DefaultEventLog.
+	EventFile string `json:"eventFile,omitempty"`
+	// FailStep names one step, for example "iface.pod.route", that fails on
+	// purpose. It is a switch for the lab: see what a failure looks like.
+	FailStep string `json:"failStep,omitempty"`
+}
+
+// EventLog picks the event log file: environment first, then config, then
+// the default.
+func (c *NetConf) EventLog() string {
+	if p := os.Getenv(observe.EventLogEnv); p != "" {
+		return p
+	}
+	if c.EventFile != "" {
+		return c.EventFile
+	}
+	return observe.DefaultEventLog
 }
 
 // PodSubnet returns the parsed "subnet" key, or CNI error 7 that says how to

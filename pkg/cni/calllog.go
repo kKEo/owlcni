@@ -31,6 +31,9 @@ type CallRecord struct {
 	ExitCode   int             `json:"exit_code"`
 	DurationMS float64         `json:"duration_ms"`
 	PID        int             `json:"pid"`
+	// TraceID is the OpenTelemetry trace of the call, for ADD, DEL and CHECK.
+	// The same ID is on the call's lines in the event log and in Jaeger.
+	TraceID string `json:"trace_id,omitempty"`
 }
 
 // cniEnv returns the CNI_* variables of this process.
@@ -109,6 +112,7 @@ func logCall(verb string, stdin, stdout []byte, exitCode int, start time.Time) {
 		ExitCode:   exitCode,
 		DurationMS: float64(time.Since(start).Microseconds()) / 1000,
 		PID:        os.Getpid(),
+		TraceID:    lastTraceID,
 	}
 	if err := appendCall(path, rec); err != nil {
 		fmt.Fprintf(os.Stderr,

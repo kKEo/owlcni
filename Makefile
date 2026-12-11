@@ -25,12 +25,14 @@ test: ## Run unit tests (no root needed)
 # them work from macOS. The two volumes keep Go's caches between runs.
 GO_IMAGE ?= golang:$(shell awk '/^go /{print $$2}' go.mod)
 NETNS_PKGS ?= ./pkg/iface/... ./pkg/cni/...
+# For example NETNS_FLAGS='-v -run Overhead' to read the recorder's cost per ADD.
+NETNS_FLAGS ?=
 
 test-netns: ## Run the tests that need root and Linux, in a privileged container
 	docker run --rm --privileged \
 		-v "$(CURDIR)":/src -w /src \
 		-v owlcni-gomod:/go/pkg/mod -v owlcni-gocache:/root/.cache/go-build \
-		$(GO_IMAGE) sh -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq >/dev/null && apt-get install -y -qq iputils-ping iproute2 >/dev/null 2>&1 && go test -tags netns -count=1 $(NETNS_PKGS)'
+		$(GO_IMAGE) sh -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq >/dev/null && apt-get install -y -qq iputils-ping iproute2 >/dev/null 2>&1 && go test -tags netns -count=1 $(NETNS_FLAGS) $(NETNS_PKGS)'
 
 test-cnitool: ## Drive the plugin with cnitool, the reference CNI runtime, in a privileged container
 	docker run --rm --privileged \

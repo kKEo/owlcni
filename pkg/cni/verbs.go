@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strings"
 
 	"github.com/containernetworking/cni/pkg/skel"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/kKEo/owlcni/pkg/iface"
 	"github.com/kKEo/owlcni/pkg/ipam"
+	"github.com/kKEo/owlcni/pkg/observe"
 )
 
 // Error codes of OwlCNI's own. The spec reserves 0-99 for itself and leaves
@@ -39,7 +41,18 @@ type Plumber interface {
 }
 
 // newPlumber is replaced in tests.
-var newPlumber = func(dir string) Plumber { return iface.New(dir) }
+var newPlumber = func(dir string, rec *observe.Recorder) Plumber {
+	p := iface.New(dir)
+	p.Recorder = rec
+	return p
+}
+
+// newRecorder is replaced in tests that want to look at the spans.
+var newRecorder = observe.New
+
+// lastTraceID is the trace of the call this process handled. Run writes it
+// to the call log, so a line there leads to the trace and to the events.
+var lastTraceID string
 
 // network is everything one call needs: the parsed config and the two
 // modules that do the work.
@@ -65,7 +78,52 @@ func open(stdin []byte) (*network, *types.Error) {
 			"owlcni cannot use the configured subnet: fix \"subnet\" in /etc/cni/net.d/"+ConfigFileName,
 			err.Error())
 	}
-	return &network{conf: conf, subnet: subnet, alloc: alloc, plumber: newPlumber(conf.IfaceDir())}, nil
+	return &network{conf: conf, subnet: subnet, alloc: alloc, plumber: newPlumber(conf.IfaceDir(), nil)}, nil
+}
+
+// observed opens the network like open and starts the trace of this call.
+// Every step ADD, DEL and CHECK take from here on becomes a span of that
+// trace and a line in the event log. The caller must call done with the
+// call's outcome: it closes the trace and sends it.
+//
+// STATUS does not use it: the runtime polls STATUS every few seconds and it
+// changes nothing, so tracing it would only bury the interesting calls.
+func observed(verb string, args *skel.CmdArgs) (ctx context.Context, n *network, done func(error) error, cerr *types.Error) {
+	ctx = context.Background()
+	n, cerr = open(args.StdinData)
+	if cerr != nil {
+		return ctx, nil, nil, cerr
+	}
+	node, _ := os.Hostname()
+	rec, err := newRecorder(ctx, observe.Config{
+		OTLPEndpoint: n.conf.OTLPEndpoint,
+		Node:         node,
+		Sink:         observe.FileSink{Path: n.conf.EventLog()},
+		FailStep:     n.conf.FailStep,
+	})
+	if err != nil {
+		// Observability must not stop a pod from getting its network: say
+		// what is wrong and carry on without a recorder.
+		fmt.Fprintf(os.Stderr, "owlcni: tracing is off for this call; check \"otlpEndpoint\" in the owlcni config (it must look like http://host:4318). (%v)\n", err)
+		rec = nil
+	}
+	n.alloc.Recorder = rec
+	n.plumber = newPlumber(n.conf.IfaceDir(), rec)
+
+	ctx, end := rec.StartCall(ctx, observe.Call{
+		Verb:        verb,
+		Pod:         podName(args.Args),
+		ContainerID: args.ContainerID,
+		Netns:       args.Netns,
+		IfName:      args.IfName,
+	})
+	lastTraceID = observe.TraceID(ctx)
+	done = func(err error) error {
+		end(err)
+		rec.Shutdown(context.Background())
+		return err
+	}
+	return ctx, n, done, nil
 }
 
 // cmdAdd gives the pod an address and connects it to the node bridge.
@@ -75,12 +133,14 @@ func open(stdin []byte) (*network, *types.Error) {
 // runtime sends DEL after a failed ADD anyway, but a plugin should not count
 // on somebody else to tidy up.
 func cmdAdd(args *skel.CmdArgs) error {
-	ctx := context.Background()
-	n, cerr := open(args.StdinData)
+	ctx, n, done, cerr := observed("ADD", args)
 	if cerr != nil {
 		return cerr
 	}
+	return done(add(ctx, n, args))
+}
 
+func add(ctx context.Context, n *network, args *skel.CmdArgs) error {
 	lease, err := n.alloc.Allocate(ctx, args.ContainerID, args.IfName, podName(args.Args))
 	if errors.Is(err, ipam.ErrExhausted) {
 		return types.NewError(ErrNoAddress,
@@ -146,11 +206,14 @@ func cmdAdd(args *skel.CmdArgs) error {
 // it, sends it after a failed ADD, and may have deleted the namespace first.
 // Both steps always run, so one failure does not leak the other resource.
 func cmdDel(args *skel.CmdArgs) error {
-	ctx := context.Background()
-	n, cerr := open(args.StdinData)
+	ctx, n, done, cerr := observed("DEL", args)
 	if cerr != nil {
 		return cerr
 	}
+	return done(del(ctx, n, args))
+}
+
+func del(ctx context.Context, n *network, args *skel.CmdArgs) error {
 	detachErr := n.plumber.Detach(ctx, args.ContainerID, args.IfName)
 	releaseErr := n.alloc.Release(ctx, args.ContainerID, args.IfName)
 	if err := errors.Join(detachErr, releaseErr); err != nil {
@@ -166,11 +229,14 @@ func cmdDel(args *skel.CmdArgs) error {
 // runtime sends it back as prevResult), what OwlCNI recorded, and what the
 // kernel has right now.
 func cmdCheck(args *skel.CmdArgs) error {
-	ctx := context.Background()
-	n, cerr := open(args.StdinData)
+	ctx, n, done, cerr := observed("CHECK", args)
 	if cerr != nil {
 		return cerr
 	}
+	return done(check(ctx, n, args))
+}
+
+func check(ctx context.Context, n *network, args *skel.CmdArgs) error {
 	fix := "delete the pod so that it is created again"
 
 	rec, err := n.plumber.Record(args.ContainerID, args.IfName)

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/kKEo/owlcni/pkg/observe"
 )
 
 // call is the outcome of one plugin run in a test.
@@ -14,6 +16,21 @@ type call struct {
 	stdout string
 	exit   int
 	record CallRecord
+	events []observe.Event // what the call added to the event log
+}
+
+// steps returns the step names of the call's events, in order; a failed step
+// is marked with "!".
+func (c call) steps() string {
+	var names []string
+	for _, e := range c.events {
+		name := e.Step
+		if e.Result != "ok" {
+			name += "!"
+		}
+		names = append(names, name)
+	}
+	return strings.Join(names, " ")
 }
 
 // testNetns is the CNI_NETNS of the calls. The fake plumber never opens it;
@@ -41,6 +58,8 @@ func runPluginAs(t *testing.T, containerID, verb, stdin string) call {
 	t.Setenv("CNI_ARGS", "K8S_POD_NAMESPACE=default;K8S_POD_NAME=web-1")
 	t.Setenv("CNI_PATH", "/opt/cni/bin")
 	t.Setenv(CallLogEnv, logPath)
+	eventPath := filepath.Join(dir, "events.jsonl")
+	t.Setenv(observe.EventLogEnv, eventPath)
 
 	inPath := filepath.Join(dir, "stdin")
 	if err := os.WriteFile(inPath, []byte(stdin), 0o600); err != nil {
@@ -84,6 +103,18 @@ func runPluginAs(t *testing.T, containerID, verb, stdin string) call {
 	}
 	if lines != 1 {
 		t.Fatalf("call log has %d lines, want 1", lines)
+	}
+
+	if ef, err := os.Open(eventPath); err == nil {
+		defer func() { _ = ef.Close() }()
+		sc := bufio.NewScanner(ef)
+		for sc.Scan() {
+			var e observe.Event
+			if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
+				t.Fatalf("event log line is not JSON: %v", err)
+			}
+			c.events = append(c.events, e)
+		}
 	}
 	return c
 }
