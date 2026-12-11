@@ -5,9 +5,10 @@
 // It is kept thin on purpose: parse the request, start the trace, forward it
 // to the node agent over a Unix socket and print the agent's answer.
 //
-// Milestone 1: the plugin answers every verb and records each call as one
-// JSON line in /var/log/owlcni/calls.jsonl. ADD returns a fixed result and
-// creates no interface; real networking arrives in Milestone 2.
+// Milestone 2: there is no agent yet, so the plugin does the work itself. ADD
+// leases an address and connects the pod to the node bridge, DEL undoes both,
+// CHECK compares the result with the kernel's state. Each call is recorded as
+// one JSON line in /var/log/owlcni/calls.jsonl.
 package main
 
 import (

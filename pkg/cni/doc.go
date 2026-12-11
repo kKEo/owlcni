@@ -5,7 +5,8 @@
 //
 // Spec: https://github.com/containernetworking/cni/blob/main/SPEC.md
 //
-// Milestone 1: every verb is answered and every call is recorded in the call
-// log (calllog.go). ADD returns a fixed result and creates no interface; real
-// networking arrives in Milestone 2. Design note: docs/design/cni.md
+// Milestone 2: ADD, DEL and CHECK are real (verbs.go). They use pkg/ipam for
+// the address and pkg/iface for the bridge and the veth pair; GC does nothing
+// until the agent arrives in Milestone 4. Every call is recorded in the call
+// log (calllog.go). Design note: docs/design/cni.md
 package cni

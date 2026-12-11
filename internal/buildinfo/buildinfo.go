@@ -10,10 +10,10 @@ import "fmt"
 // Version is overwritten by -ldflags at build time. "dev" means an unstamped build.
 var Version = "dev"
 
-// String returns a one-line description such as "owlctl dev (milestone 1)".
+// String returns a one-line description such as "owlctl dev (milestone 2)".
 func String(program string) string {
 	return fmt.Sprintf("%s %s (milestone %d)", program, Version, Milestone)
 }
 
 // Milestone is the build-plan milestone this tree implements.
-const Milestone = 1
+const Milestone = 2
