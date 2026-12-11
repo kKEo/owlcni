@@ -1,6 +1,6 @@
 # pkg/cni: spec, verbs and versions
 
-**Status:** all verbs answered, `ADD` with a fixed result, every call logged (Milestone 1). Real `ADD`, `DEL` and `CHECK` arrive in Milestone 2.
+**Status:** `ADD`, `DEL` and `CHECK` are real, every call is logged (Milestone 2). `GC` and a `STATUS` that depends on the agent arrive in Milestone 4.
 
 OwlCNI targets [CNI spec 1.1.0](https://github.com/containernetworking/cni/blob/main/SPEC.md)
 and also answers for 1.0.0. The verbs a 1.1.0 plugin handles:
@@ -12,7 +12,7 @@ and also answers for 1.0.0. The verbs a 1.1.0 plugin handles:
 | `DEL` | Undo ADD; must succeed even if things are already gone | 2 |
 | `CHECK` | Is the container still set up as ADD left it? | 2 |
 | `GC` | Clean up anything not in this list of valid attachments | 4 |
-| `STATUS` | Is the plugin ready to accept ADD? | 4 |
+| `STATUS` | Is the plugin ready to accept ADD? | 2 (config is usable), 4 (agent is up) |
 
 ## Plan
 
@@ -32,8 +32,33 @@ and also answers for 1.0.0. The verbs a 1.1.0 plugin handles:
   comes from the `OWLCNI_CALL_LOG` environment variable, else the `logFile`
   config key, else the default. A log that cannot be written never fails the
   call.
-- The fixed `ADD` result names `CNI_IFNAME` in `CNI_NETNS` and the address
-  `192.0.2.2/24` (a documentation range), and is converted to the `cniVersion`
-  on input.
+- In Milestone 1 `ADD` returned a fixed result with the address
+  `192.0.2.2/24` (a documentation range). Milestone 2 replaced it.
 - Errors are CNI error JSON on stdout: code 6 for config that is not JSON,
   code 7 for a config that cannot be used.
+
+## As built (Milestone 2)
+
+The verb logic is in `pkg/cni/verbs.go`.
+
+- Config keys of the `owlcni` entry: `subnet` (required: the node's pod range),
+  `bridge` (default `owl0`), `mtu` (default 1500), `dataDir` (default
+  `/var/lib/owlcni`) and `logFile`.
+- `ADD`: lease an address (`pkg/ipam`), then attach the pod (`pkg/iface`). If
+  attaching fails, the interface and the lease are removed again before the
+  error is returned. The result lists three interfaces (bridge, host veth, pod
+  interface with its `sandbox`), one address that points at the pod interface
+  by index, and the default route.
+- `ADD` for an interface name the pod already has fails with code 101 and
+  leaves the existing attachment and its lease alone.
+- `DEL`: detach, then release; both always run, and both succeed when there is
+  nothing left to remove.
+- `CHECK`: the lease, the attachment record, `prevResult` and the kernel's
+  live state must agree. Every difference is listed in the error's `details`.
+- `STATUS` fails with code 7 while `subnet` is missing or cannot be parsed, so
+  the kubelet shows the reason on the node.
+- OwlCNI's own error codes: 100 no free address, 101 interface exists,
+  102 plumbing failed, 103 `CHECK` found differences.
+- The verbs reach the kernel through the `Plumber` interface, so the unit
+  tests run them against a fake on any system; `make test-netns` and
+  `make test-cnitool` run them for real.

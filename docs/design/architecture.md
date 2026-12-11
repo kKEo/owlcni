@@ -1,6 +1,6 @@
 # Architecture: plugin, agent, owlctl
 
-**Status:** the plugin answers CNI calls on its own (Milestone 1); agent and owlctl are design only.
+**Status:** the plugin does single-node pod networking on its own (Milestone 2); agent and owlctl are design only.
 
 OwlCNI has three programs.
 

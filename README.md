@@ -4,14 +4,15 @@ OwlCNI is a Kubernetes CNI plugin built for learning. Every action it takes on
 a node can be seen, traced back to the pod that caused it, and explained.
 Clarity comes first; performance and feature breadth come second.
 
-> **Status: Milestone 1, Hello, CNI.** The plugin answers every CNI verb and
-> records each call, but there is no pod networking yet: `ADD` returns a fixed
-> result. See the [milestones](#milestones).
+> **Status: Milestone 2, single-node pod networking.** Pods get their own
+> address and pods on the same node reach each other. Pods on different nodes
+> do not yet: that needs the agent (Milestone 4). See the [milestones](#milestones).
 
 ## Prerequisites
 
 - Go 1.26.8 or newer (the version in `go.mod`)
-- Docker, [kind](https://kind.sigs.k8s.io/) and kubectl
+- Docker, [kind](https://kind.sigs.k8s.io/) and kubectl. Docker also runs the
+  tests that need root on Linux, so they work from macOS too
 - [golangci-lint](https://golangci-lint.run/) v2 for `make lint`
 
 ## Quick start
@@ -19,10 +20,13 @@ Clarity comes first; performance and feature breadth come second.
 ```sh
 make build        # bin/owlcni, bin/owlcni-agent, bin/owlctl
 make test         # unit tests, no root needed
+make test-netns   # tests with real bridges and namespaces, in a privileged container
+make test-cnitool # ADD, CHECK and DEL driven by cnitool, no Kubernetes involved
 make lab          # 3-node kind cluster: 1 control plane, 2 workers, all NotReady
 make lab-status   # nodes, their PodCIDRs, and the kubelet's reason for (Not)Ready
 make lab-install  # copy owlcni and its config onto the nodes: they turn Ready
 make lab-calls    # every CNI call the runtime made, as JSON
+make lab-state    # each node's leases, attachment records and bridge
 make lab-down     # delete the cluster
 ```
 
@@ -67,19 +71,29 @@ because the cluster has `podSubnet: 10.244.0.0/16`. OwlCNI's IPAM will use it.
 
 `make lab-install` copies the plugin to `/opt/cni/bin/owlcni` and
 [`lab/10-owlcni.conflist`](lab/10-owlcni.conflist) to `/etc/cni/net.d` on every
-node. The runtime now finds a CNI config, reports its network as ready, and
-the nodes turn `Ready`.
+node, with the node's own PodCIDR as `subnet`. The runtime now finds a CNI
+config, reports its network as ready, and the nodes turn `Ready`.
 
-Pods then start, but they are not connected to anything: in Milestone 1 `ADD`
-creates no interface and always answers with the address `192.0.2.2`, so every
-pod shows the same IP and CoreDNS never becomes ready. That is expected too.
-What this milestone gives you is the conversation itself:
+Every call the runtime makes is recorded:
 
 ```sh
 make lab-calls NODE=owlcni-worker
 ```
 
 [lab/guides/01-hello-cni.md](lab/guides/01-hello-cni.md) walks through it.
+
+## Lab: pods on one node
+
+For each pod, `ADD` leases an address from the node's range and connects the
+pod to the node bridge `owl0` with a veth pair. Two pods on the same node can
+reach each other and their gateway; `make lab-state` shows the leases, the
+records and the bridge ports, and deleting the pods removes all of them.
+[lab/guides/02-single-node.md](lab/guides/02-single-node.md) walks through it.
+
+What does not work yet, and why: a pod cannot reach a pod on another node,
+because no node has a route to another node's pod range. Pods that need the
+API server or DNS across nodes may therefore not become ready. Routes
+arrive with the agent in Milestone 4.
 
 ## Repository layout
 
@@ -105,8 +119,8 @@ Start with [docs/design/README.md](docs/design/README.md).
 | # | Milestone | Done when |
 | --- | --- | --- |
 | 0 | Foundations | `make lab` brings up 3 NotReady nodes and this README explains why |
-| 1 | **Hello, CNI** (this tree) | A learner can read the exact runtime-to-plugin conversation for one pod |
-| 2 | Single-node pod networking | Two pods on one node ping each other; deleting them frees IPs and interfaces |
+| 1 | Hello, CNI | A learner can read the exact runtime-to-plugin conversation for one pod |
+| 2 | **Single-node pod networking** (this tree) | Two pods on one node ping each other; deleting them frees IPs and interfaces |
 | 3 | Observability core | Every pod has a trace with a span per step; failures show as failed spans |
 | 4 | Agent and multi-node | Pods on different nodes talk; `STATUS` is not ready until the agent is up |
 | 5 | owlctl and the packet path | `owlctl explain pod/web-1` prints the full story with trace links |

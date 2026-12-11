@@ -3,9 +3,10 @@
 **Goal:** read the exact conversation between the container runtime and a CNI
 plugin for one pod.
 
-In this milestone OwlCNI answers every verb but builds no network. `ADD`
-returns a fixed result, and each call is written as one JSON line to
-`/var/log/owlcni/calls.jsonl` on the node.
+Each call is written as one JSON line to `/var/log/owlcni/calls.jsonl` on the
+node. This guide was written for Milestone 1, where `ADD` returned a fixed
+result and built no network. The conversation is the same today; only the
+`ADD` answer is now real (see [guide 2](02-single-node.md)).
 
 ## Run it
 
@@ -36,9 +37,8 @@ stdin, what the plugin printed on stdout, the exit code and the duration.
   path of its network namespace, `CNI_IFNAME` is `eth0`, and `CNI_ARGS` carries
   `K8S_POD_NAMESPACE` and `K8S_POD_NAME`. stdin is the plugin's entry from the
   conflist plus the `cniVersion` and `name` the runtime adds.
-- **The `ADD` answer** on stdout: one interface and one address. The runtime
-  takes the pod IP from it, which is why `kubectl get pods -o wide` shows
-  `192.0.2.2` for every pod.
+- **The `ADD` answer** on stdout: the interfaces and one address. The runtime
+  takes the pod IP from it; it is what `kubectl get pods -o wide` shows.
 - **`DEL`** for `web-1`: the same container ID, and stdin now also holds
   `prevResult`, the answer `ADD` gave.
 
@@ -49,13 +49,11 @@ docker exec -e CNI_COMMAND=VERSION owlcni-worker sh -c \
   'echo "{\"cniVersion\":\"1.1.0\"}" | /opt/cni/bin/owlcni'
 ```
 
-## Why the pods are not really networked
+## What Milestone 1 looked like
 
-`kubectl get pods -A -o wide` shows CoreDNS `Running` but never ready, and all
-pods with the same IP. No interface was created in any pod: look inside one
-with `docker exec owlcni-worker crictl pods` and
-`docker exec owlcni-worker ip netns list`. Milestone 2 replaces the fixed
-answer with a real veth pair, bridge and address.
+With the fixed answer every pod showed the IP `192.0.2.2`, no interface
+existed in any pod, and CoreDNS never became ready. To see that state again,
+check out the commit "Document Milestone 1 and add the Hello CNI guide".
 
 ## Break it and find out why
 

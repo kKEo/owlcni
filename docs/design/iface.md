@@ -1,6 +1,6 @@
 # pkg/iface: bridge, veth and netns
 
-**Status:** design only. Built in Milestone 2.
+**Status:** built in Milestone 2 (`pkg/iface`). Spans and events arrive in Milestone 3.
 
 Plumbs a pod into the node:
 
@@ -19,3 +19,26 @@ interface state before and after, so events show diffs (for example
 
 `github.com/vishvananda/netlink` and `github.com/containernetworking/plugins/pkg/ns`,
 the same as the reference `bridge` plugin, so the two can be read side by side.
+
+## As built (Milestone 2)
+
+- `Plumber` (`plumber_linux.go`) has `EnsureBridge`, `Attach`, `Detach` and
+  `Inspect`. Each carries the equivalent `ip` commands in its comment. On
+  other systems a stub returns an error, so the project builds on a laptop.
+- The veth pair is created on the node with its other end directly inside the
+  pod's namespace, already named `eth0`. Deleting the host end removes both
+  ends, which is the whole of `Detach` and of the rollback in `Attach`.
+- The host end is named `owl` plus 11 hex digits of a hash of the container ID
+  and the interface name. `DEL` can therefore find it without stored state.
+- The bridge gets its MAC at creation: `0a:58` plus the four bytes of the
+  gateway address. Left alone, a bridge takes over the lowest MAC of its ports
+  and changes it as pods come and go. Setting the MAC *after* creation to the
+  value it already has does not work: the kernel then never adds the bridge's
+  own MAC to its forwarding table, and pods can resolve the gateway with ARP
+  but get no answer to anything else.
+- One JSON record per attachment in `/var/lib/owlcni/ifaces/<host veth>.json`.
+  `Verify` compares a record with what `Inspect` reads from the kernel and
+  returns one sentence per difference; `CHECK` reports them.
+- `Attach` fails with `ErrExists` when the pod already has the interface, as
+  the spec requires, and touches nothing in that case.
+- Tests that need root carry the build tag `netns` (`make test-netns`).
