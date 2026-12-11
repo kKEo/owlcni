@@ -3,14 +3,12 @@ package cni
 import (
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/containernetworking/cni/pkg/skel"
 	"github.com/containernetworking/cni/pkg/types"
-	current "github.com/containernetworking/cni/pkg/types/100"
 	"github.com/containernetworking/cni/pkg/version"
 )
 
@@ -22,14 +20,6 @@ const (
 	// PluginType is the "type" of OwlCNI's entry, and so the file name the
 	// runtime looks for in /opt/cni/bin.
 	PluginType = "owlcni"
-
-	// FixedAddress and FixedGateway are what ADD answers in Milestone 1, where
-	// no interface is created yet. They come from 192.0.2.0/24, a range
-	// reserved for documentation (RFC 5737), so nobody mistakes them for a
-	// working pod address.
-	FixedAddress = "192.0.2.2/24"
-	// FixedGateway is the gateway that goes with FixedAddress.
-	FixedGateway = "192.0.2.1"
 )
 
 // Run handles one CNI call: it reads the verb from CNI_COMMAND and the config
@@ -113,65 +103,4 @@ func pipeError(err error) *types.Error {
 func fail(e *types.Error) int {
 	_ = e.Print()
 	return 1
-}
-
-// cmdAdd answers ADD with a fixed result. Milestone 1 creates no interface:
-// the point is to see what the runtime sends and what it accepts as an answer.
-func cmdAdd(args *skel.CmdArgs) error {
-	conf, cerr := ParseConfig(args.StdinData)
-	if cerr != nil {
-		return cerr
-	}
-	ip, ipNet, err := net.ParseCIDR(FixedAddress)
-	if err != nil {
-		return fmt.Errorf("fixed address: %w", err)
-	}
-	result := &current.Result{
-		CNIVersion: current.ImplementedSpecVersion,
-		// The runtime reads the pod IP from the interface named CNI_IFNAME,
-		// so the result names it even though it does not exist yet.
-		Interfaces: []*current.Interface{{Name: args.IfName, Sandbox: args.Netns}},
-		IPs: []*current.IPConfig{{
-			Interface: current.Int(0),
-			Address:   net.IPNet{IP: ip, Mask: ipNet.Mask},
-			Gateway:   net.ParseIP(FixedGateway),
-		}},
-	}
-	// PrintResult converts to the version on input: a runtime that asked in
-	// 1.0.0 must get 1.0.0 back.
-	return types.PrintResult(result, conf.CNIVersion)
-}
-
-// cmdDel, cmdCheck, cmdGC and cmdStatus succeed without doing anything: ADD
-// created nothing, so there is nothing to remove, compare or collect.
-// Returning nil prints nothing and exits 0, which is the success answer for
-// all four verbs.
-
-func cmdDel(args *skel.CmdArgs) error {
-	_, cerr := ParseConfig(args.StdinData)
-	return asError(cerr)
-}
-
-func cmdCheck(args *skel.CmdArgs) error {
-	_, cerr := ParseConfig(args.StdinData)
-	return asError(cerr)
-}
-
-func cmdGC(args *skel.CmdArgs) error {
-	_, cerr := ParseConfig(args.StdinData)
-	return asError(cerr)
-}
-
-func cmdStatus(args *skel.CmdArgs) error {
-	_, cerr := ParseConfig(args.StdinData)
-	return asError(cerr)
-}
-
-// asError turns a nil *types.Error into a nil error. Returning the typed nil
-// directly would give skel a non-nil interface value.
-func asError(e *types.Error) error {
-	if e == nil {
-		return nil
-	}
-	return e
 }

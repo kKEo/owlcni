@@ -16,17 +16,27 @@ type call struct {
 	record CallRecord
 }
 
+// testNetns is the CNI_NETNS of the calls. The fake plumber never opens it;
+// the netns tests point it at a real namespace.
+var testNetns = "/var/run/netns/test"
+
 // runPlugin runs the plugin the way a runtime does: verb and parameters in
 // the environment, config on stdin. It returns stdout, the exit code and the
 // line the call added to the call log.
 func runPlugin(t *testing.T, verb, stdin string) call {
 	t.Helper()
+	return runPluginAs(t, "abc123", verb, stdin)
+}
+
+// runPluginAs is runPlugin for a container ID of the caller's choice.
+func runPluginAs(t *testing.T, containerID, verb, stdin string) call {
+	t.Helper()
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "calls.jsonl")
 
 	t.Setenv("CNI_COMMAND", verb)
-	t.Setenv("CNI_CONTAINERID", "abc123")
-	t.Setenv("CNI_NETNS", "/var/run/netns/test")
+	t.Setenv("CNI_CONTAINERID", containerID)
+	t.Setenv("CNI_NETNS", testNetns)
 	t.Setenv("CNI_IFNAME", "eth0")
 	t.Setenv("CNI_ARGS", "K8S_POD_NAMESPACE=default;K8S_POD_NAME=web-1")
 	t.Setenv("CNI_PATH", "/opt/cni/bin")
@@ -78,6 +88,8 @@ func runPlugin(t *testing.T, verb, stdin string) call {
 	return c
 }
 
+// conf is a config without a subnet: enough for the verbs that do not touch
+// the network, and for the error cases.
 func conf(cniVersion string) string {
 	return `{"cniVersion":"` + cniVersion + `","name":"owlcni","type":"owlcni"}`
 }
@@ -96,75 +108,6 @@ func TestVersion(t *testing.T) {
 	}
 	if strings.Join(got.SupportedVersions, ",") != strings.Join(SupportedVersions, ",") {
 		t.Fatalf("supportedVersions = %v, want %v", got.SupportedVersions, SupportedVersions)
-	}
-}
-
-func TestAddEchoesTheInputVersion(t *testing.T) {
-	for _, v := range SupportedVersions {
-		t.Run(v, func(t *testing.T) {
-			c := runPlugin(t, "ADD", conf(v))
-			if c.exit != 0 {
-				t.Fatalf("exit = %d, stdout = %s", c.exit, c.stdout)
-			}
-			var got struct {
-				CNIVersion string `json:"cniVersion"`
-				Interfaces []struct {
-					Name    string `json:"name"`
-					Sandbox string `json:"sandbox"`
-				} `json:"interfaces"`
-				IPs []struct {
-					Address   string `json:"address"`
-					Gateway   string `json:"gateway"`
-					Interface *int   `json:"interface"`
-				} `json:"ips"`
-			}
-			if err := json.Unmarshal([]byte(c.stdout), &got); err != nil {
-				t.Fatalf("stdout is not JSON: %v\n%s", err, c.stdout)
-			}
-			if got.CNIVersion != v {
-				t.Errorf("cniVersion = %q, want %q", got.CNIVersion, v)
-			}
-			if len(got.Interfaces) != 1 || got.Interfaces[0].Name != "eth0" ||
-				got.Interfaces[0].Sandbox != "/var/run/netns/test" {
-				t.Errorf("interfaces = %+v", got.Interfaces)
-			}
-			if len(got.IPs) != 1 || got.IPs[0].Address != FixedAddress ||
-				got.IPs[0].Gateway != FixedGateway || got.IPs[0].Interface == nil || *got.IPs[0].Interface != 0 {
-				t.Errorf("ips = %+v", got.IPs)
-			}
-		})
-	}
-}
-
-func TestVerbsThatAnswerNothing(t *testing.T) {
-	for _, verb := range []string{"DEL", "CHECK", "GC", "STATUS"} {
-		t.Run(verb, func(t *testing.T) {
-			c := runPlugin(t, verb, conf("1.1.0"))
-			if c.exit != 0 || strings.TrimSpace(c.stdout) != "" {
-				t.Fatalf("exit = %d, stdout = %q; want 0 and no output", c.exit, c.stdout)
-			}
-		})
-	}
-}
-
-func TestCallLogHoldsTheConversation(t *testing.T) {
-	c := runPlugin(t, "ADD", conf("1.1.0"))
-	r := c.record
-	if r.Verb != "ADD" || r.ExitCode != 0 {
-		t.Errorf("verb = %q, exit_code = %d", r.Verb, r.ExitCode)
-	}
-	if r.Env["CNI_CONTAINERID"] != "abc123" || r.Env["CNI_IFNAME"] != "eth0" {
-		t.Errorf("env = %v", r.Env)
-	}
-	if _, ok := r.Env[CallLogEnv]; ok {
-		t.Errorf("env holds %s, want only CNI_* variables", CallLogEnv)
-	}
-	var in, out map[string]any
-	if err := json.Unmarshal(r.Stdin, &in); err != nil || in["name"] != "owlcni" {
-		t.Errorf("stdin = %s (%v)", r.Stdin, err)
-	}
-	if err := json.Unmarshal(r.Stdout, &out); err != nil || out["cniVersion"] != "1.1.0" {
-		t.Errorf("stdout = %s (%v)", r.Stdout, err)
 	}
 }
 

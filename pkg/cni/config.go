@@ -3,9 +3,17 @@ package cni
 import (
 	"encoding/json"
 	"fmt"
+	"net"
+	"path/filepath"
 
 	"github.com/containernetworking/cni/pkg/types"
+
+	"github.com/kKEo/owlcni/pkg/iface"
 )
+
+// DefaultDataDir is where OwlCNI keeps its state on a node: leases in
+// ipam/, attachment records in ifaces/.
+const DefaultDataDir = "/var/lib/owlcni"
 
 // NetConf is the request the runtime writes to the plugin's stdin: OwlCNI's
 // own object from the "plugins" list of the conflist, plus the keys the
@@ -18,6 +26,57 @@ type NetConf struct {
 
 	// LogFile is where the call log is written. Empty means DefaultCallLog.
 	LogFile string `json:"logFile,omitempty"`
+	// Subnet is the range pod addresses come from on this node, for example
+	// 10.244.1.0/24. Each node needs its own range. The lab fills it in from
+	// the node's PodCIDR; from Milestone 4 the agent does.
+	Subnet string `json:"subnet,omitempty"`
+	// Bridge is the name of the node bridge. Empty means iface.DefaultBridge.
+	Bridge string `json:"bridge,omitempty"`
+	// MTU of the bridge and the veth pairs. Zero means iface.DefaultMTU.
+	MTU int `json:"mtu,omitempty"`
+	// DataDir is where leases and attachment records are kept. Empty means
+	// DefaultDataDir.
+	DataDir string `json:"dataDir,omitempty"`
+}
+
+// PodSubnet returns the parsed "subnet" key, or CNI error 7 that says how to
+// set it.
+func (c *NetConf) PodSubnet() (*net.IPNet, *types.Error) {
+	where := "the owlcni entry in /etc/cni/net.d/" + ConfigFileName
+	if c.Subnet == "" {
+		return nil, types.NewError(types.ErrInvalidNetworkConfig,
+			"owlcni has no pod address range: add \"subnet\" (the node's PodCIDR, for example \"10.244.1.0/24\") to "+where+
+				"; in the lab, `make lab-install` writes it for you",
+			"")
+	}
+	ip, subnet, err := net.ParseCIDR(c.Subnet)
+	if err != nil || ip.To4() == nil {
+		return nil, types.NewError(types.ErrInvalidNetworkConfig,
+			fmt.Sprintf("owlcni cannot use subnet %q: set \"subnet\" to an IPv4 range in CIDR form, for example \"10.244.1.0/24\", in %s", c.Subnet, where),
+			fmt.Sprint(err))
+	}
+	return subnet, nil
+}
+
+// BridgeName returns the node bridge to use.
+func (c *NetConf) BridgeName() string {
+	if c.Bridge == "" {
+		return iface.DefaultBridge
+	}
+	return c.Bridge
+}
+
+// IPAMDir returns the directory that holds the leases.
+func (c *NetConf) IPAMDir() string { return filepath.Join(c.dataDir(), "ipam") }
+
+// IfaceDir returns the directory that holds the attachment records.
+func (c *NetConf) IfaceDir() string { return filepath.Join(c.dataDir(), "ifaces") }
+
+func (c *NetConf) dataDir() string {
+	if c.DataDir == "" {
+		return DefaultDataDir
+	}
+	return c.DataDir
 }
 
 // ParseConfig decodes the stdin of a CNI call.
