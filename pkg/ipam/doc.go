@@ -1,9 +1,9 @@
-// Package ipam hands out pod IP addresses from the node's PodCIDR.
+// Package ipam allocates pod IP addresses.
 //
-// OwlCNI keeps its own file-backed allocator instead of delegating to the
-// host-local plugin, because writing it is the lesson. Every lease is a JSON
-// file a learner can cat, and every allocation and release is an event.
+// ipam.go defines the Allocator interface and file.go the allocator OwlCNI
+// uses: one JSON file per lease under /var/lib/owlcni/ipam, so a learner can
+// `ls` the pool and `cat` a lease. OwlCNI does not delegate to the reference
+// host-local plugin, because writing the allocator is the lesson.
 //
-// Nothing is implemented here yet: this module arrives in Milestone 2.
 // Design note: docs/design/ipam.md
 package ipam
