@@ -1,7 +1,11 @@
-// Package observe is the transparency layer every other module calls:
-// one OpenTelemetry trace per CNI call, one structured event per side effect
-// (written to /var/log/owlcni/events.jsonl) and Prometheus metrics.
+// Package observe is the transparency layer every other module calls.
 //
-// Nothing is implemented here yet: this module arrives in Milestone 3.
+// A module wraps each change it makes to the node in Recorder.Step. One step
+// then shows up in three places: as a span in the OpenTelemetry trace of the
+// CNI call (trace.go), as a line in the event log with the state before and
+// after (events.go), and in the metrics (metrics.go).
+//
+// A nil *Recorder records nothing, so modules work without any setup.
+//
 // Design note: docs/design/observe.md
 package observe
