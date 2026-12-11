@@ -3,7 +3,9 @@
   "name": "owlcni",
   "plugins": [
     {
-      "type": "owlcni"
+      "type": "owlcni",
+      "subnet": "POD_CIDR",
+      "bridge": "owl0"
     }
   ]
 }

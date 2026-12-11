@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Manage the OwlCNI kind lab: up | down | reset | status | install | uninstall | calls.
+# Manage the OwlCNI kind lab: up | down | reset | status | install | uninstall | calls | state.
 set -euo pipefail
 
 CLUSTER="${OWLCNI_CLUSTER:-owlcni}"
@@ -65,9 +65,11 @@ nodes() {
 
 # Copy the plugin binary and its config onto every node. This is what the
 # agent's DaemonSet will do from Milestone 4; until then the lab does it by hand.
+# Each node gets its own pod address range: the POD_CIDR placeholder in the
+# conflist becomes the PodCIDR that Kubernetes assigned to that node.
 install() {
-  need docker; need kind; need go
-  local first arch goarch bin node
+  need docker; need kind; need go; need kubectl
+  local first arch goarch bin node cidr
   first="$(nodes | head -1)"
   arch="$(docker exec "${first}" uname -m)"
   case "${arch}" in
@@ -81,9 +83,16 @@ install() {
     -ldflags "-X github.com/kKEo/owlcni/internal/buildinfo.Version=${VERSION:-dev}" \
     -o "${bin}" ./cmd/owlcni)
   for node in $(nodes); do
-    echo "lab: installing on ${node}: /opt/cni/bin/owlcni, /etc/cni/net.d/$(basename "${CONFLIST}")"
+    cidr="$(kubectl --context "${CTX}" get node "${node}" -o jsonpath='{.spec.podCIDR}')"
+    if [[ -z "${cidr}" ]]; then
+      echo "lab: node ${node} has no PodCIDR yet. Wait a few seconds and run 'make lab-install' again;" >&2
+      echo "lab: 'make lab-status' shows the POD_CIDR column." >&2
+      exit 1
+    fi
+    echo "lab: installing on ${node}: /opt/cni/bin/owlcni, /etc/cni/net.d/$(basename "${CONFLIST}") (subnet ${cidr})"
     docker cp "${bin}" "${node}:/opt/cni/bin/owlcni"
-    docker exec -i "${node}" sh -c "cat > /etc/cni/net.d/$(basename "${CONFLIST}")" < "${CONFLIST}"
+    sed "s|POD_CIDR|${cidr}|" "${CONFLIST}" \
+      | docker exec -i "${node}" sh -c "cat > /etc/cni/net.d/$(basename "${CONFLIST}")"
   done
   echo "lab: done. The runtime picks the config up within a few seconds; see 'make lab-status'."
 }
@@ -113,6 +122,22 @@ calls() {
   done
 }
 
+# Show what OwlCNI built on every node (or on the one named in $1): the
+# leases, the attachment records and the bridge with its ports.
+state() {
+  need docker; need kind
+  local node
+  for node in ${1:-$(nodes)}; do
+    echo "== ${node}"
+    echo "-- leases (/var/lib/owlcni/ipam)"
+    docker exec "${node}" sh -c 'ls /var/lib/owlcni/ipam/*.json 2>/dev/null | while read -r f; do printf "%s  " "$(basename "$f" .json)"; tr -d "\n " < "$f"; echo; done'
+    echo "-- attachment records (/var/lib/owlcni/ifaces)"
+    docker exec "${node}" sh -c 'ls /var/lib/owlcni/ifaces/ 2>/dev/null'
+    echo "-- bridge owl0 and its ports"
+    docker exec "${node}" sh -c 'ip -br addr show owl0 2>/dev/null; ip -br link show master owl0 2>/dev/null' || true
+  done
+}
+
 case "${1:-}" in
   up) up ;;
   down) down ;;
@@ -121,5 +146,6 @@ case "${1:-}" in
   install) install ;;
   uninstall) uninstall ;;
   calls) calls "${2:-}" ;;
-  *) echo "usage: $0 up|down|reset|status|install|uninstall|calls [node]" >&2; exit 2 ;;
+  state) state "${2:-}" ;;
+  *) echo "usage: $0 up|down|reset|status|install|uninstall|calls [node]|state [node]" >&2; exit 2 ;;
 esac
