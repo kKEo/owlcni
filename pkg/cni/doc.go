@@ -5,6 +5,7 @@
 //
 // Spec: https://github.com/containernetworking/cni/blob/main/SPEC.md
 //
-// Milestone 0 only records which spec versions OwlCNI targets.
-// Verb handling arrives in Milestone 1. Design note: docs/design/cni.md
+// Milestone 1: every verb is answered and every call is recorded in the call
+// log (calllog.go). ADD returns a fixed result and creates no interface; real
+// networking arrives in Milestone 2. Design note: docs/design/cni.md
 package cni

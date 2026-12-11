@@ -5,9 +5,9 @@
 // It is kept thin on purpose: parse the request, start the trace, forward it
 // to the node agent over a Unix socket and print the agent's answer.
 //
-// Milestone 0 ships only this skeleton. The binary is not installed on the
-// lab nodes yet, which is why the nodes stay NotReady. Milestone 1 adds VERSION
-// and a JSON log of every call.
+// Milestone 1: the plugin answers every verb and records each call as one
+// JSON line in /var/log/owlcni/calls.jsonl. ADD returns a fixed result and
+// creates no interface; real networking arrives in Milestone 2.
 package main
 
 import (
@@ -24,7 +24,6 @@ func main() {
 		fmt.Printf("CNI spec %s\n", cni.SpecVersion)
 		return
 	}
-	fmt.Fprintf(os.Stderr, "%s: CNI verbs are not implemented yet (they arrive in Milestone 1)\n",
-		buildinfo.String("owlcni"))
-	os.Exit(1)
+	// With no CNI_COMMAND set, Run prints what the program is and how to call it.
+	os.Exit(cni.Run("CNI plugin " + buildinfo.String("owlcni")))
 }
