@@ -32,3 +32,14 @@ jobs:
       - uses: golangci/golangci-lint-action@v9
         with:
           version: v2.13
+          # CI runs on Linux, so this covers the netlink code and the netns tests.
+          args: --build-tags netns
+
+  netns:
+    name: tests that need root (netns, cnitool)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      # Both targets start a privileged Go container, so no Go setup is needed here.
+      - run: make test-netns
+      - run: make test-cnitool
