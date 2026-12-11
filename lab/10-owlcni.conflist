@@ -1,0 +1,9 @@
+{
+  "cniVersion": "1.1.0",
+  "name": "owlcni",
+  "plugins": [
+    {
+      "type": "owlcni"
+    }
+  ]
+}

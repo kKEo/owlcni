@@ -2,7 +2,7 @@
 # switched off so that OwlCNI can be the only pod network.
 #
 # Without any CNI installed, the kubelet reports NetworkReady=false and every
-# node stays NotReady. That is the expected end state of Milestone 0.
+# node stays NotReady until `make lab-install` copies OwlCNI onto the nodes.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 name: owlcni

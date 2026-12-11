@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Manage the OwlCNI kind lab: up | down | reset | status.
+# Manage the OwlCNI kind lab: up | down | reset | status | install | uninstall | calls.
 set -euo pipefail
 
 CLUSTER="${OWLCNI_CLUSTER:-owlcni}"
 CONFIG="$(cd "$(dirname "$0")" && pwd)/kind-config.yaml"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CONFLIST="${ROOT}/lab/10-owlcni.conflist"
 CTX="kind-${CLUSTER}"
 # Optional: pin a node image, e.g. KIND_NODE_IMAGE=kindest/node:v1.35.0
 IMAGE_ARGS=()
@@ -45,9 +47,70 @@ status() {
   need kubectl
   kubectl --context "${CTX}" get nodes -o wide
   echo
-  echo "Why NotReady? The kubelet's own answer, per node:"
+  echo "Ready or not, and why? The kubelet's own answer, per node:"
   kubectl --context "${CTX}" get nodes \
     -o custom-columns='NODE:.metadata.name,POD_CIDR:.spec.podCIDR,READY_REASON:.status.conditions[?(@.type=="Ready")].message'
+}
+
+# The lab's node containers, one name per line.
+nodes() {
+  local list
+  list="$(kind get nodes --name "${CLUSTER}" 2>/dev/null)"
+  if [[ -z "${list}" ]]; then
+    echo "lab: cluster '${CLUSTER}' does not exist. Run 'make lab' first." >&2
+    exit 1
+  fi
+  echo "${list}"
+}
+
+# Copy the plugin binary and its config onto every node. This is what the
+# agent's DaemonSet will do from Milestone 4; until then the lab does it by hand.
+install() {
+  need docker; need kind; need go
+  local first arch goarch bin node
+  first="$(nodes | head -1)"
+  arch="$(docker exec "${first}" uname -m)"
+  case "${arch}" in
+    aarch64|arm64) goarch=arm64 ;;
+    x86_64) goarch=amd64 ;;
+    *) echo "lab: node architecture '${arch}' is not supported; use an arm64 or amd64 Docker host" >&2; exit 1 ;;
+  esac
+  bin="${ROOT}/bin/linux-${goarch}/owlcni"
+  echo "lab: building owlcni for linux/${goarch}"
+  (cd "${ROOT}" && CGO_ENABLED=0 GOOS=linux GOARCH="${goarch}" go build \
+    -ldflags "-X github.com/kKEo/owlcni/internal/buildinfo.Version=${VERSION:-dev}" \
+    -o "${bin}" ./cmd/owlcni)
+  for node in $(nodes); do
+    echo "lab: installing on ${node}: /opt/cni/bin/owlcni, /etc/cni/net.d/$(basename "${CONFLIST}")"
+    docker cp "${bin}" "${node}:/opt/cni/bin/owlcni"
+    docker exec -i "${node}" sh -c "cat > /etc/cni/net.d/$(basename "${CONFLIST}")" < "${CONFLIST}"
+  done
+  echo "lab: done. The runtime picks the config up within a few seconds; see 'make lab-status'."
+}
+
+uninstall() {
+  need docker; need kind
+  local node
+  for node in $(nodes); do
+    echo "lab: removing OwlCNI from ${node}"
+    docker exec "${node}" rm -f /opt/cni/bin/owlcni "/etc/cni/net.d/$(basename "${CONFLIST}")"
+  done
+}
+
+# Print the call log of every node (or of the one named in $1).
+calls() {
+  need docker; need kind
+  local node log=/var/log/owlcni/calls.jsonl
+  for node in ${1:-$(nodes)}; do
+    echo "== ${node}: ${log}"
+    if ! docker exec "${node}" test -f "${log}"; then
+      echo "(no calls yet: run 'make lab-install' and start a pod on this node)"
+    elif command -v jq >/dev/null; then
+      docker exec "${node}" cat "${log}" | jq .
+    else
+      docker exec "${node}" cat "${log}"
+    fi
+  done
 }
 
 case "${1:-}" in
@@ -55,5 +118,8 @@ case "${1:-}" in
   down) down ;;
   reset) down; up ;;
   status) status ;;
-  *) echo "usage: $0 up|down|reset|status" >&2; exit 2 ;;
+  install) install ;;
+  uninstall) uninstall ;;
+  calls) calls "${2:-}" ;;
+  *) echo "usage: $0 up|down|reset|status|install|uninstall|calls [node]" >&2; exit 2 ;;
 esac

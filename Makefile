@@ -5,10 +5,10 @@ LDFLAGS := -X github.com/kKEo/owlcni/internal/buildinfo.Version=$(VERSION)
 BIN     := bin
 CMDS    := owlcni owlcni-agent owlctl
 
-.PHONY: help build test lint fmt tidy clean lab lab-status lab-reset lab-down
+.PHONY: help build test lint fmt tidy clean lab lab-status lab-reset lab-down lab-install lab-uninstall lab-calls
 
 help: ## Show this help
-	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
+	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
 
 build: ## Build all binaries into ./bin
 	@mkdir -p $(BIN)
@@ -32,10 +32,10 @@ tidy: ## Tidy go.mod
 clean: ## Remove build output
 	rm -rf $(BIN)
 
-lab: ## Create the 3-node kind lab (nodes stay NotReady until OwlCNI is installed)
+lab: ## Create the 3-node kind lab (nodes stay NotReady until `make lab-install`)
 	./lab/lab.sh up
 
-lab-status: ## Show lab nodes, their PodCIDRs and why they are NotReady
+lab-status: ## Show lab nodes, their PodCIDRs and the kubelet's reason for Ready/NotReady
 	./lab/lab.sh status
 
 lab-reset: ## Delete and recreate the lab
@@ -43,3 +43,12 @@ lab-reset: ## Delete and recreate the lab
 
 lab-down: ## Delete the lab
 	./lab/lab.sh down
+
+lab-install: ## Build owlcni for the lab nodes and copy it and its config onto them
+	VERSION=$(VERSION) ./lab/lab.sh install
+
+lab-uninstall: ## Remove owlcni and its config from the lab nodes
+	./lab/lab.sh uninstall
+
+lab-calls: ## Print every node's log of CNI calls (NODE=name for one node)
+	./lab/lab.sh calls $(NODE)
