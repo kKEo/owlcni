@@ -5,7 +5,7 @@ LDFLAGS := -X github.com/kKEo/owlcni/internal/buildinfo.Version=$(VERSION)
 BIN     := bin
 CMDS    := owlcni owlcni-agent owlctl
 
-.PHONY: help build test test-netns lint fmt tidy clean lab lab-status lab-reset lab-down lab-install lab-uninstall lab-calls lab-state lab-observe lab-events lab-logs image test-cnitool test-e2e
+.PHONY: help build test test-netns lint fmt tidy clean lab lab-status lab-reset lab-down lab-install lab-uninstall lab-calls lab-state lab-observe lab-events lab-logs image demo test-guides test-cnitool test-e2e
 
 help: ## Show this help
 	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
@@ -73,6 +73,12 @@ clean: ## Remove build output
 
 lab: ## Create the 3-node kind lab (nodes stay NotReady until `make lab-install`)
 	./lab/lab.sh up
+
+demo: ## The whole story on a fresh lab, chapter by chapter (DEMO_PAUSE=0 runs it without stopping)
+	./lab/demo.sh
+
+test-guides: ## Run the commands of the lab guides, in order, on a fresh lab (GUIDES="04 05" for some, on the lab as it is)
+	./lab/check-guides.sh $(GUIDES)
 
 lab-status: ## Show lab nodes, their PodCIDRs and the kubelet's reason for Ready/NotReady
 	./lab/lab.sh status
