@@ -4,11 +4,11 @@ OwlCNI is a Kubernetes CNI plugin built for learning. Every action it takes on
 a node can be seen, traced back to the pod that caused it, and explained.
 Clarity comes first; performance and feature breadth come second.
 
-> **Status: Milestone 5, owlctl.** Pods reach pods on any node, Services and
-> cluster DNS work, and every step OwlCNI takes is a span in a trace and a line
-> in an event log. `owlctl explain pod/NAME` tells a pod's whole network story,
-> and a dry run shows what `ADD` would do without doing it. See the
-> [milestones](#milestones).
+> **Status: Milestone 6, alternative dataplanes.** Pods reach pods on any
+> node over one of two routing modules, plain routes or a VXLAN tunnel, and the
+> same tests pass on both. Every step OwlCNI takes is a span in a trace and a
+> line in an event log, and `owlctl` explains a pod's network. What is left is
+> the full set of guides. See the [milestones](#milestones).
 
 ## Prerequisites
 
@@ -30,6 +30,7 @@ make test-cnitool # ADD, CHECK and DEL driven by cnitool, no Kubernetes involved
 make lab          # 3-node kind cluster: 1 control plane, 2 workers, all NotReady
 make lab-status   # nodes, their PodCIDRs, and the kubelet's reason for (Not)Ready
 make lab-install  # build the agent's image and start the agent on every node: they turn Ready
+make lab-install ROUTING=vxlan   # the same with a VXLAN tunnel between the nodes (default: static)
 make lab-calls    # every CNI call the runtime made, as JSON
 make lab-state    # each node's leases, attachment records, bridge and routes
 make lab-observe  # start Jaeger and Prometheus in the lab and send the traces to Jaeger
@@ -129,6 +130,27 @@ make lab-install                             # switch the fault off again
 
 [lab/guides/03-observability.md](lab/guides/03-observability.md) walks through it.
 
+## Lab: two ways across nodes
+
+The agent runs one of two routing modules; both implement the same small Go
+interface (`route.Router`).
+
+| | `static` (default) | `vxlan` |
+| --- | --- | --- |
+| How a packet crosses | routed: the other node is the next hop | wrapped in UDP and sent to the other node |
+| Per other node | 1 route | 1 route, 1 ARP entry, 1 FDB entry |
+| Needs | all nodes on one L2 segment | any network that carries UDP between nodes |
+| Pod MTU | the nodes' (1500) | 50 bytes less (1450) |
+
+```sh
+make lab-install ROUTING=vxlan    # switch the lab; ROUTING=static switches back
+bin/owlctl routes                 # the MODULE column says what each node runs
+make test-e2e ROUTING=vxlan       # the whole test suite on that module
+```
+
+[lab/guides/06-dataplanes.md](lab/guides/06-dataplanes.md) compares the two
+side by side.
+
 ## Lab: asking owlctl
 
 `owlctl` runs on your machine and reads the agents through the Kubernetes API
@@ -157,9 +179,9 @@ internal/api/      what the agent answers on its HTTP port and owlctl reads
 pkg/cni/           spec types, verb dispatch, version handling
 pkg/ipam/          IPAM interface + file-backed allocator
 pkg/iface/         veth, bridge and netns setup
-pkg/route/         routes to other nodes (static; vxlan later), forwarding, NAT rules
+pkg/route/         routes to other nodes (static or vxlan), forwarding, NAT rules
 pkg/observe/       traces, events, metrics: shared by all modules
-pkg/policy/        later, optional
+pkg/policy/        optional, not built
 deploy/            DaemonSet, RBAC, CNI config, Jaeger and Prometheus manifests
 lab/               kind config, scripts, guides per milestone
 test/e2e/          tests that run against the lab cluster
@@ -177,8 +199,8 @@ Start with [docs/design/README.md](docs/design/README.md).
 | 2 | Single-node pod networking | Two pods on one node ping each other; deleting them frees IPs and interfaces |
 | 3 | Observability core | Every pod has a trace with a span per step; failures show as failed spans |
 | 4 | Agent and multi-node | Pods on different nodes talk; `STATUS` is not ready until the agent is up |
-| 5 | **owlctl and the packet path** (this tree) | `owlctl explain pod/web-1` prints the full story with trace links |
-| 6 | Alternative dataplanes | The same tests pass on static routes and VXLAN |
+| 5 | owlctl and the packet path | `owlctl explain pod/web-1` prints the full story with trace links |
+| 6 | **Alternative dataplanes** (this tree) | The same tests pass on static routes and VXLAN |
 | 7 | Curriculum | Someone new can follow the guides from Milestone 0 to 6 alone |
 
 ## Licence

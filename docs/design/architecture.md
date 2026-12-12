@@ -118,3 +118,10 @@ left out; the packet path is described hop by hop in lab/guides/04 instead.
 **Known limit.** The event log grows without bound and `explain` reads it
 whole to find a pod's `ADD`. Fine for a lab; a long-lived node would need
 rotation.
+
+## As built (Milestone 6)
+
+The agent builds one of two `route.Router` implementations at start, by
+`OWLCNI_ROUTING` (docs/design/route.md). Everything else is the same for
+both: the route controller, the state API (`routes.module` names the module)
+and `owlctl`.

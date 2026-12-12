@@ -32,7 +32,7 @@ type NodeRoute struct {
 // Router makes the node's routes to other nodes' pods match a desired list.
 //
 // It is the seam a learner can replace: the static module below and the
-// VXLAN module of Milestone 6 both implement it.
+// VXLAN module in vxlan.go both implement it.
 type Router interface {
 	// Sync takes the full desired state and applies the difference.
 	Sync(ctx context.Context, desired []NodeRoute) error

@@ -1,6 +1,6 @@
-// Package policy is an optional, later NetworkPolicy module using nftables.
-// It stays empty until pod networking is solid.
+// Package policy is reserved for an optional NetworkPolicy module using
+// nftables. Nothing is implemented here: it was the optional part of
+// Milestone 6 and was left out.
 //
-// Nothing is implemented here yet: this module arrives in Milestone 6.
 // Design note: docs/design/policy.md
 package policy
