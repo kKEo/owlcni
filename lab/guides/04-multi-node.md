@@ -1,7 +1,10 @@
 # Guide 4: The agent and pods on different nodes
 
 **Goal:** see what the agent does on a node, follow a packet from a pod on one
-node to a pod on another, and find out what happens when the agent is gone.
+node to a pod on another, and find out what happens when the agent, or
+something the agent set up, is gone.
+
+**You need:** any lab; this guide installs what it needs.
 
 ## The picture
 
@@ -14,7 +17,8 @@ node to a pod on another, and find out what happens when the agent is gone.
      eth0 ------------- the nodes' network ------ eth0
 ```
 
-The node addresses differ from lab to lab; `make lab-status` shows yours.
+The addresses differ from lab to lab, the pod ranges too; `make lab-status`
+shows yours. The text below uses the ones of the picture.
 
 Two programs share the work on each node:
 
@@ -27,9 +31,10 @@ Two programs share the work on each node:
 ## Run it
 
 ```sh
-make lab            # skip if the lab is up
-make lab-install    # builds the agent's image and starts it on every node
-make lab-logs       # what each agent did when it started
+make lab
+make lab-install ROUTING=static   # builds the agent's image and starts it on every node
+make build
+make lab-logs                     # what each agent did when it started
 ```
 
 Each agent logs, in order: its node and pod range, the plugin it installed,
@@ -44,6 +49,7 @@ kubectl --context kind-owlcni run owl-a --image=busybox:1.36 \
   --overrides='{"spec":{"nodeName":"owlcni-worker","terminationGracePeriodSeconds":1}}' -- sleep 3600
 kubectl --context kind-owlcni run owl-b --image=busybox:1.36 \
   --overrides='{"spec":{"nodeName":"owlcni-worker2","terminationGracePeriodSeconds":1}}' -- sleep 3600
+kubectl --context kind-owlcni wait --for=condition=Ready pod/owl-a pod/owl-b --timeout=120s
 kubectl --context kind-owlcni get pods -o wide
 
 B=$(kubectl --context kind-owlcni get pod owl-b -o jsonpath='{.status.podIP}')
@@ -56,12 +62,13 @@ whose pods run on some node: both work now.
 
 ## What to look at
 
-**The routes.** `make lab-state NODE=owlcni-worker` ends with the routes to
-the other nodes, one per node: `<its PodCIDR> via <its address>`. They carry
-the mark `proto 158`, which is how OwlCNI knows its own routes from others:
+**The routes.** One per other node: `<its PodCIDR> via <its address>`. They
+carry the mark `proto 158`, which is how OwlCNI knows its own routes from
+others:
 
 ```sh
 ./lab/lab.sh exec owlcni-worker ip route show proto 158
+bin/owlctl --context kind-owlcni routes
 ```
 
 **How they got there.** The agent watches the cluster's nodes. In the event
@@ -69,13 +76,18 @@ log the routes are steps of a trace named `ROUTES`, and the node's setup is a
 trace named `NODE SETUP`:
 
 ```sh
-make lab-events NODE=owlcni-worker | grep -E 'ROUTES|NODE SETUP'
+bin/owlctl --context kind-owlcni events --node owlcni-worker --verb "NODE SETUP" --full
+bin/owlctl --context kind-owlcni events --node owlcni-worker --verb ROUTES --limit 4
 ```
 
 - `node.forwarding.enable`: `ip_forward` goes from `0` to `1`. Without it the
   node drops every packet that is not for itself.
 - `node.nat.apply`: OwlCNI's two NAT rules. Read them, with their comments:
-  `./lab/lab.sh exec owlcni-worker nft list table ip owlcni`.
+
+  ```sh
+  ./lab/lab.sh exec owlcni-worker nft list table ip owlcni
+  ```
+
 - `route.add`: one per other node.
 
 **The packet path** of the ping, hop by hop:
@@ -89,34 +101,36 @@ make lab-events NODE=owlcni-worker | grep -E 'ROUTES|NODE SETUP'
 4. The answer takes the same way back. Neither address is changed on the
    way: `owl-b` sees `owl-a`'s real address.
 
-**The agent's own view.** Each agent serves its node's state, read-only:
+**The agent's own view.** Each agent serves its node's state, read-only. It
+is what `owlctl` reads:
 
 ```sh
 kubectl --context kind-owlcni get --raw /api/v1/nodes/owlcni-worker:9477/proxy/state
 ```
 
-Leases, attachment records, and the routes it wants next to the routes the
-kernel has.
+**What Kubernetes was told.** The pod's events end with one from
+`owlcni-agent`: `NetworkAttached`, with the address, the interfaces and the
+trace ID.
 
-**What Kubernetes was told.** `kubectl --context kind-owlcni describe pod owl-a`
-ends with an event from `owlcni-agent`: `NetworkAttached`, with the address,
-the interfaces and the trace ID.
+```sh
+kubectl --context kind-owlcni describe pod owl-a | tail -3
+```
 
-**The handover.** `make lab-calls NODE=owlcni-worker` still shows every call:
-the plugin writes the call log. stdin now has `agentSocket`, and the
-`trace_id` is the one the agent answered with.
+## Break it and find out why
 
-## Take the agent away
+**Take the agent away.**
 
 ```sh
 kubectl --context kind-owlcni -n owlcni-system delete daemonset owlcni-agent
-sleep 30
+sleep 40
 make lab-status
 ```
 
 Every node is `NotReady`, and the reason is OwlCNI's own sentence: the plugin
 answered `STATUS` with "the OwlCNI agent on this node is not running" and the
-commands to check. Kubernetes will not put new pods on such a node.
+commands to check. Kubernetes will not put new pods on such a node. Compare
+that with the node in [guide 0](00-foundations.md) that called itself ready
+with a plugin that did not exist.
 
 The pods that run are not affected:
 
@@ -125,23 +139,50 @@ kubectl --context kind-owlcni exec owl-a -- ping -c 2 "$B"
 ```
 
 Interfaces and routes are in the kernel. The agent built them; it is not
-needed to keep them.
-
-Bring it back and clean up:
+needed to keep them. Bring it back:
 
 ```sh
-make lab-install
+make lab-install ROUTING=static
+```
+
+**Switch forwarding off.** The agent switched `ip_forward` on when it
+started. Undo that on one node:
+
+```sh
+./lab/lab.sh exec owlcni-worker sysctl -w net.ipv4.ip_forward=0
+kubectl --context kind-owlcni exec owl-a -- ping -c 2 -W 1 "$B" || echo "no answer across nodes"
+GW=$(kubectl --context kind-owlcni exec owl-a -- ip route | awk '/^default/ {print $3}')
+kubectl --context kind-owlcni exec owl-a -- ping -c 1 "$GW"
+```
+
+Across nodes nothing answers, but the gateway does: the node still takes
+packets that are *for* it, it only refuses to pass packets *on*. Nothing in
+Kubernetes notices; the node stays `Ready`. The routes are checked every 30
+seconds, this switch is not: the agent sets it once, when it starts. So
+restart the agent of that node and read what it did:
+
+```sh
+kubectl --context kind-owlcni -n owlcni-system delete pod -l app=owlcni-agent \
+  --field-selector spec.nodeName=owlcni-worker
+kubectl --context kind-owlcni -n owlcni-system rollout status daemonset/owlcni-agent --timeout=120s
+kubectl --context kind-owlcni exec owl-a -- ping -c 2 "$B"
+bin/owlctl --context kind-owlcni events --node owlcni-worker --verb "NODE SETUP" --limit 1 --full
+```
+
+`node.forwarding.enable`, from `"0"` to `"1"`, at the time of the restart. A
+question to think about: should the agent check this as often as the routes?
+What would it cost, and what would a learner stop seeing?
+
+## Clean up
+
+```sh
 kubectl --context kind-owlcni delete pod owl-a owl-b
 ```
 
 ## Test it all
 
-`make test-e2e` runs these checks and more against the lab: pods on one node
-and on two, a Service with a backend on each node, cleanup after a deleted
-pod, an agent restart, the events and (after `make lab-observe`) the trace
-in Jaeger. [`test/e2e/e2e_test.go`](../../test/e2e/e2e_test.go) uses kubectl
-for everything, so each step can be repeated by hand.
+`make test-e2e` runs these checks and more against the lab.
+[`test/e2e/e2e_test.go`](../../test/e2e/e2e_test.go) uses kubectl for
+everything, so each step can be repeated by hand.
 
-## Break it and find out why
-
-Written in Milestone 7.
+Next: [guide 5](05-owlctl.md) asks one tool for the whole story.
