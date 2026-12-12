@@ -3,7 +3,7 @@
 # against a throwaway network namespace. No Kubernetes is involved: this is
 # the shortest way to see ADD, CHECK and DEL do their work.
 #
-# It needs root on Linux. From any machine with Docker: `make test-cnitool`.
+# It needs root on Linux. From any machine with podman or Docker: `make test-cnitool`.
 set -euo pipefail
 
 if [[ "$(uname -s)" != "Linux" || "$(id -u)" != "0" ]]; then

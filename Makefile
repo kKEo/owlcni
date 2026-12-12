@@ -23,19 +23,33 @@ test: ## Run unit tests (no root needed)
 # The netns tests create real bridges, veth pairs and network namespaces. They
 # need root on Linux, so they run in a privileged container; that also makes
 # them work from macOS. The two volumes keep Go's caches between runs.
-GO_IMAGE ?= golang:$(shell awk '/^go /{print $$2}' go.mod)
+# The container tool: podman, or docker with CONTAINER_TOOL=docker.
+CONTAINER_TOOL ?= podman
+export CONTAINER_TOOL
+# A podman machine (macOS) is rootless by default, and rootless containers can
+# neither run kind nodes nor mount /sys for `ip netns`. The machine also offers
+# a rootful connection, named <machine>-root; use it when there is one.
+ifeq ($(CONTAINER_TOOL),podman)
+ifndef CONTAINER_CONNECTION
+PODMAN_ROOT := $(shell podman system connection list --format '{{.Name}}' 2>/dev/null | grep -e '-root$$' | head -1)
+ifneq ($(PODMAN_ROOT),)
+export CONTAINER_CONNECTION := $(PODMAN_ROOT)
+endif
+endif
+endif
+GO_IMAGE ?= docker.io/library/golang:$(shell awk '/^go /{print $$2}' go.mod)
 NETNS_PKGS ?= ./pkg/iface/... ./pkg/cni/...
 # For example NETNS_FLAGS='-v -run Overhead' to read the recorder's cost per ADD.
 NETNS_FLAGS ?=
 
 test-netns: ## Run the tests that need root and Linux, in a privileged container
-	docker run --rm --privileged \
+	$(CONTAINER_TOOL) run --rm --privileged \
 		-v "$(CURDIR)":/src -w /src \
 		-v owlcni-gomod:/go/pkg/mod -v owlcni-gocache:/root/.cache/go-build \
 		$(GO_IMAGE) sh -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq >/dev/null && apt-get install -y -qq iputils-ping iproute2 >/dev/null 2>&1 && go test -tags netns -count=1 $(NETNS_FLAGS) $(NETNS_PKGS)'
 
 test-cnitool: ## Drive the plugin with cnitool, the reference CNI runtime, in a privileged container
-	docker run --rm --privileged \
+	$(CONTAINER_TOOL) run --rm --privileged \
 		-v "$(CURDIR)":/src -w /src \
 		-v owlcni-gomod:/go/pkg/mod -v owlcni-gocache:/root/.cache/go-build \
 		$(GO_IMAGE) ./lab/cnitool.sh

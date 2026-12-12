@@ -12,8 +12,11 @@ Clarity comes first; performance and feature breadth come second.
 ## Prerequisites
 
 - Go 1.26.8 or newer (the version in `go.mod`)
-- Docker, [kind](https://kind.sigs.k8s.io/) and kubectl. Docker also runs the
-  tests that need root on Linux, so they work from macOS too
+- [podman](https://podman.io/), [kind](https://kind.sigs.k8s.io/) and kubectl.
+  podman runs the lab's nodes and the tests that need root on Linux, so both
+  work from macOS too. On a Mac the lab uses the podman machine's rootful
+  connection by itself; give the machine 4 GB of memory or more. Docker works
+  as well: put `CONTAINER_TOOL=docker` in front of the `make` commands
 - [golangci-lint](https://golangci-lint.run/) v2 for `make lint`
 
 ## Quick start
@@ -62,7 +65,7 @@ That is expected, not a failure: nothing has installed a CNI plugin yet.
 Look for yourself:
 
 ```sh
-docker exec owlcni-worker ls /etc/cni/net.d           # empty
+./lab/lab.sh exec owlcni-worker ls /etc/cni/net.d    # empty
 kubectl --context kind-owlcni -n kube-system get pods  # coredns Pending
 kubectl --context kind-owlcni describe node owlcni-worker | grep -A3 Taints
 ```

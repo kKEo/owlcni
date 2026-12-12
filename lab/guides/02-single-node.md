@@ -51,7 +51,7 @@ make lab-state NODE=owlcni-worker
   the network and `.1` the gateway, so the first pod got `.2`.
 - **Attachment records:** one file per pod in `/var/lib/owlcni/ifaces`, named
   after the node's end of the veth pair. Read one:
-  `docker exec owlcni-worker sh -c 'cat /var/lib/owlcni/ifaces/*.json'`.
+  `./lab/lab.sh exec owlcni-worker sh -c 'cat /var/lib/owlcni/ifaces/*.json'`.
 - **The bridge:** `owl0` holds `10.244.1.1/24`; under it, one `owl…`
   interface per pod.
 - **Inside the pod:** `kubectl --context kind-owlcni exec owl-a -- ip addr` and

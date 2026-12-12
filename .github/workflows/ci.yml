@@ -41,5 +41,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       # Both targets start a privileged Go container, so no Go setup is needed here.
-      - run: make test-netns
-      - run: make test-cnitool
+      # The runner's Docker is rootful; its podman is not.
+      - run: make test-netns CONTAINER_TOOL=docker
+      - run: make test-cnitool CONTAINER_TOOL=docker

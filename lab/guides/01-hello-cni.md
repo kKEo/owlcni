@@ -45,8 +45,8 @@ stdin, what the plugin printed on stdout, the exit code and the duration.
 containerd does not send `VERSION` here. Ask by hand to see the answer:
 
 ```sh
-docker exec -e CNI_COMMAND=VERSION owlcni-worker sh -c \
-  'echo "{\"cniVersion\":\"1.1.0\"}" | /opt/cni/bin/owlcni'
+./lab/lab.sh exec owlcni-worker sh -c \
+  'export CNI_COMMAND=VERSION; echo "{\"cniVersion\":\"1.1.0\"}" | /opt/cni/bin/owlcni'
 ```
 
 ## What Milestone 1 looked like

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Manage the OwlCNI kind lab: up | down | reset | status | install | uninstall | observe | calls | events | state.
+# Manage the OwlCNI kind lab: up | down | reset | status | install | uninstall | observe | calls | events | state | exec.
 set -euo pipefail
 
 CLUSTER="${OWLCNI_CLUSTER:-owlcni}"
@@ -7,6 +7,17 @@ CONFIG="$(cd "$(dirname "$0")" && pwd)/kind-config.yaml"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CONFLIST="${ROOT}/lab/10-owlcni.conflist"
 CTX="kind-${CLUSTER}"
+# The container tool that runs the kind nodes: podman, or docker with CONTAINER_TOOL=docker.
+CT="${CONTAINER_TOOL:-podman}"
+if [[ "${CT}" == "podman" ]]; then
+  export KIND_EXPERIMENTAL_PROVIDER=podman
+  # kind nodes need rootful containers. A podman machine (macOS) is rootless by
+  # default but also offers a rootful connection, named <machine>-root.
+  if [[ -z "${CONTAINER_CONNECTION:-}" ]]; then
+    root_conn="$(podman system connection list --format '{{.Name}}' 2>/dev/null | grep -e '-root$' | head -1 || true)"
+    if [[ -n "${root_conn}" ]]; then export CONTAINER_CONNECTION="${root_conn}"; fi
+  fi
+fi
 # Optional: pin a node image, e.g. KIND_NODE_IMAGE=kindest/node:v1.35.0
 IMAGE_ARGS=()
 if [[ -n "${KIND_NODE_IMAGE:-}" ]]; then IMAGE_ARGS=(--image "${KIND_NODE_IMAGE}"); fi
@@ -16,7 +27,7 @@ need() { command -v "$1" >/dev/null || { echo "lab: '$1' is not installed (see R
 exists() { kind get clusters 2>/dev/null | grep -qx "${CLUSTER}"; }
 
 up() {
-  need docker; need kind; need kubectl
+  need "${CT}"; need kind; need kubectl
   if exists; then
     echo "lab: cluster '${CLUSTER}' already exists"
   else
@@ -34,8 +45,9 @@ up() {
   done
   if [[ "${n}" -lt 3 ]]; then
     echo "lab: only ${n} of 3 nodes registered after 2 minutes." >&2
-    echo "lab: check that Docker has enough memory (4 GB or more), look at 'docker ps' and" >&2
-    echo "lab: 'docker logs ${CLUSTER}-worker', then run 'make lab-reset' to start again." >&2
+    echo "lab: check that ${CT} has enough memory (4 GB or more; for podman see" >&2
+    echo "lab: 'podman machine inspect'), look at '${CT} ps' and '${CT} logs ${CLUSTER}-worker', then" >&2
+    echo "lab: run 'make lab-reset' to start again." >&2
     exit 1
   fi
   status
@@ -71,18 +83,18 @@ nodes() {
 # has started one, and FAIL_STEP the step named in OWLCNI_FAIL_STEP; both are
 # empty otherwise, which means "no trace export" and "no fault".
 install() {
-  need docker; need kind; need go; need kubectl
+  need "${CT}"; need kind; need go; need kubectl
   local first arch goarch bin node cidr otlp fail
   otlp="$(otlp_endpoint)"
   fail="${OWLCNI_FAIL_STEP:-}"
   if [[ -n "${otlp}" ]]; then echo "lab: traces go to ${otlp}"; else echo "lab: no Jaeger in the lab, traces are not exported (see 'make lab-observe')"; fi
   if [[ -n "${fail}" ]]; then echo "lab: FAULT SWITCH ON: step '${fail}' will fail on every node. Run 'make lab-install' without FAIL_STEP to switch it off."; fi
   first="$(nodes | head -1)"
-  arch="$(docker exec "${first}" uname -m)"
+  arch="$(${CT} exec "${first}" uname -m)"
   case "${arch}" in
     aarch64|arm64) goarch=arm64 ;;
     x86_64) goarch=amd64 ;;
-    *) echo "lab: node architecture '${arch}' is not supported; use an arm64 or amd64 Docker host" >&2; exit 1 ;;
+    *) echo "lab: node architecture '${arch}' is not supported; use an arm64 or amd64 container host" >&2; exit 1 ;;
   esac
   bin="${ROOT}/bin/linux-${goarch}/owlcni"
   echo "lab: building owlcni for linux/${goarch}"
@@ -97,9 +109,9 @@ install() {
       exit 1
     fi
     echo "lab: installing on ${node}: /opt/cni/bin/owlcni, /etc/cni/net.d/$(basename "${CONFLIST}") (subnet ${cidr})"
-    docker cp "${bin}" "${node}:/opt/cni/bin/owlcni"
+    ${CT} cp "${bin}" "${node}:/opt/cni/bin/owlcni"
     sed -e "s|POD_CIDR|${cidr}|" -e "s|OTLP_ENDPOINT|${otlp}|" -e "s|FAIL_STEP|${fail}|" "${CONFLIST}" \
-      | docker exec -i "${node}" sh -c "cat > /etc/cni/net.d/$(basename "${CONFLIST}")"
+      | ${CT} exec -i "${node}" sh -c "cat > /etc/cni/net.d/$(basename "${CONFLIST}")"
   done
   echo "lab: done. The runtime picks the config up within a few seconds; see 'make lab-status'."
 }
@@ -132,26 +144,26 @@ observe() {
 }
 
 uninstall() {
-  need docker; need kind
+  need "${CT}"; need kind
   local node
   for node in $(nodes); do
     echo "lab: removing OwlCNI from ${node}"
-    docker exec "${node}" rm -f /opt/cni/bin/owlcni "/etc/cni/net.d/$(basename "${CONFLIST}")"
+    ${CT} exec "${node}" rm -f /opt/cni/bin/owlcni "/etc/cni/net.d/$(basename "${CONFLIST}")"
   done
 }
 
 # Print the call log of every node (or of the one named in $1).
 calls() {
-  need docker; need kind
+  need "${CT}"; need kind
   local node log=/var/log/owlcni/calls.jsonl
   for node in ${1:-$(nodes)}; do
     echo "== ${node}: ${log}"
-    if ! docker exec "${node}" test -f "${log}"; then
+    if ! ${CT} exec "${node}" test -f "${log}"; then
       echo "(no calls yet: run 'make lab-install' and start a pod on this node)"
     elif command -v jq >/dev/null; then
-      docker exec "${node}" cat "${log}" | jq .
+      ${CT} exec "${node}" cat "${log}" | jq .
     else
-      docker exec "${node}" cat "${log}"
+      ${CT} exec "${node}" cat "${log}"
     fi
   done
 }
@@ -159,16 +171,16 @@ calls() {
 # Print the event log of every node (or of the one named in $1): one line per
 # step, with the state before and after.
 events() {
-  need docker; need kind
+  need "${CT}"; need kind
   local node log=/var/log/owlcni/events.jsonl
   for node in ${1:-$(nodes)}; do
     echo "== ${node}: ${log}"
-    if ! docker exec "${node}" test -f "${log}"; then
+    if ! ${CT} exec "${node}" test -f "${log}"; then
       echo "(no events yet: start a pod on this node)"
     elif command -v jq >/dev/null; then
-      docker exec "${node}" cat "${log}" | jq -c '{time, trace: .trace_id[0:8], verb, pod, step, object, result, error, before, after}'
+      ${CT} exec "${node}" cat "${log}" | jq -c '{time, trace: .trace_id[0:8], verb, pod, step, object, result, error, before, after}'
     else
-      docker exec "${node}" cat "${log}"
+      ${CT} exec "${node}" cat "${log}"
     fi
   done
 }
@@ -176,20 +188,29 @@ events() {
 # Show what OwlCNI built on every node (or on the one named in $1): the
 # leases, the attachment records and the bridge with its ports.
 state() {
-  need docker; need kind
+  need "${CT}"; need kind
   local node
   for node in ${1:-$(nodes)}; do
     echo "== ${node}"
     echo "-- leases (/var/lib/owlcni/ipam)"
-    docker exec "${node}" sh -c 'ls /var/lib/owlcni/ipam/*.json 2>/dev/null | while read -r f; do printf "%s  " "$(basename "$f" .json)"; tr -d "\n " < "$f"; echo; done'
+    ${CT} exec "${node}" sh -c 'ls /var/lib/owlcni/ipam/*.json 2>/dev/null | while read -r f; do printf "%s  " "$(basename "$f" .json)"; tr -d "\n " < "$f"; echo; done'
     echo "-- attachment records (/var/lib/owlcni/ifaces)"
-    docker exec "${node}" sh -c 'ls /var/lib/owlcni/ifaces/ 2>/dev/null'
+    ${CT} exec "${node}" sh -c 'ls /var/lib/owlcni/ifaces/ 2>/dev/null'
     echo "-- bridge owl0 and its ports"
-    docker exec "${node}" sh -c 'ip -br addr show owl0 2>/dev/null; ip -br link show master owl0 2>/dev/null' || true
+    ${CT} exec "${node}" sh -c 'ip -br addr show owl0 2>/dev/null; ip -br link show master owl0 2>/dev/null' || true
   done
 }
 
+# Run a command on a node, for example: lab.sh exec owlcni-worker ip route
+node_exec() {
+  need "${CT}"
+  if [[ $# -lt 2 ]]; then echo "usage: $0 exec <node> <command...>" >&2; exit 2; fi
+  local node="$1"; shift
+  if [[ -t 0 ]]; then "${CT}" exec -it "${node}" "$@"; else "${CT}" exec -i "${node}" "$@"; fi
+}
+
 case "${1:-}" in
+  exec) shift; node_exec "$@" ;;
   up) up ;;
   down) down ;;
   reset) down; up ;;
@@ -200,5 +221,5 @@ case "${1:-}" in
   calls) calls "${2:-}" ;;
   events) events "${2:-}" ;;
   state) state "${2:-}" ;;
-  *) echo "usage: $0 up|down|reset|status|install|uninstall|observe|calls [node]|events [node]|state [node]" >&2; exit 2 ;;
+  *) echo "usage: $0 up|down|reset|status|install|uninstall|observe|calls [node]|events [node]|state [node]|exec <node> <command...>" >&2; exit 2 ;;
 esac

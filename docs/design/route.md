@@ -4,7 +4,7 @@
 
 The first routing module is **static**: on every node, one route per other
 node, `<their PodCIDR> via <their node IP>`. It works in kind because all nodes
-share one Docker network (one L2 segment).
+share one container network (one L2 segment).
 
 ## Interface (draft)
 
