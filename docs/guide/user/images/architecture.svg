@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 672 944" data-svggod="1" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+  <title>OwlCNI architecture</title>
+  <desc>On every node the container runtime starts the OwlCNI plugin for each pod. The plugin hands the call to the OwlCNI agent, which leases an address, connects the pod to the node bridge and keeps routes to the other nodes. The agent writes an event log, sends traces to Jaeger and metrics to Prometheus, and answers owlctl through the Kubernetes API server.</desc>
+  <style>@media (prefers-color-scheme: dark){.f-af{fill:#f2b04a}.f-at{fill:#161b33}.f-bg{fill:#161b33}.f-ed{fill:#eceefa}.f-mu{fill:#a3a8c8}.f-nf{fill:#262d52}.f-tx{fill:#eceefa}.s-ed{stroke:#eceefa}.s-mu{stroke:#a3a8c8}.s-ns{stroke:#a3a8c8}}</style>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="8" refX="10" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L10 4L0 8Z" fill="#1b2340" class="f-ed"/></marker>
+    <marker id="arrow-start" markerWidth="10" markerHeight="8" refX="0" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M10 0L0 4L10 8Z" fill="#1b2340" class="f-ed"/></marker>
+  </defs>
+  <rect x="0" y="0" width="672" height="944" fill="#f3f4fa" class="f-bg"/>
+  <g id="group-node">
+    <rect x="24" y="296" width="624" height="528" rx="10" fill="none" stroke="#565b7c" stroke-width="1" class="s-mu"/>
+    <text x="36" y="320.37" font-size="12" fill="#565b7c" class="f-mu">One Kubernetes node</text>
+  </g>
+  <g id="node-owlctl">
+    <rect x="296" y="24" width="144" height="96" rx="10" fill="#dfe2f3" stroke="#1b2340" stroke-width="1.5" class="f-nf s-ns"/>
+    <line x1="296" y1="40" x2="440" y2="40" stroke="#1b2340" stroke-width="1.5" class="s-ns"/>
+    <text text-anchor="middle" font-size="14" fill="#1b2340" class="f-tx"><tspan x="368" y="75.09">owlctl on your</tspan><tspan x="368" y="95.09">machine</tspan></text>
+  </g>
+  <g id="node-api">
+    <rect x="296" y="168" width="144" height="80" rx="10" fill="#dfe2f3" stroke="#1b2340" stroke-width="1.5" class="f-nf s-ns"/>
+    <text text-anchor="middle" font-size="14" fill="#1b2340" class="f-tx"><tspan x="368" y="203.09">Kubernetes API</tspan><tspan x="368" y="223.09">server</tspan></text>
+  </g>
+  <g id="node-runtime">
+    <rect x="240" y="336" width="176" height="48" rx="10" fill="#dfe2f3" stroke="#1b2340" stroke-width="1.5" class="f-nf s-ns"/>
+    <text x="328" y="365.09" text-anchor="middle" font-size="14" fill="#1b2340" class="f-tx">Container runtime</text>
+  </g>
+  <g id="node-plugin">
+    <rect x="264" y="432" width="128" height="48" rx="4" fill="#dfe2f3" stroke="#1b2340" stroke-width="1.5" class="f-nf s-ns"/>
+    <text x="328" y="461.09" text-anchor="middle" font-size="14" fill="#1b2340" class="f-tx">owlcni plugin</text>
+  </g>
+  <g id="node-agent">
+    <rect x="264" y="528" width="128" height="48" rx="10" fill="#e89b2c" stroke="#1b2340" stroke-width="1.5" class="f-af s-ns"/>
+    <text x="328" y="557.09" text-anchor="middle" font-size="14" fill="#1b2340" class="f-at">owlcni-agent</text>
+  </g>
+  <g id="node-ipam">
+    <path d="M40 640 A48 8 0 0 1 136 640 L136 688 A48 8 0 0 1 40 688 Z" fill="#dfe2f3" stroke="#1b2340" stroke-width="1.5" class="f-nf s-ns"/>
+    <path d="M40 640 A48 8 0 0 0 136 640" fill="none" stroke="#1b2340" stroke-width="1.5" class="s-ns"/>
+    <text x="88" y="675.09" text-anchor="middle" font-size="14" fill="#1b2340" class="f-tx">Leases</text>
+  </g>
+  <g id="node-bridge">
+    <rect x="168" y="640" width="128" height="48" rx="4" fill="#dfe2f3" stroke="#1b2340" stroke-width="1.5" class="f-nf s-ns"/>
+    <text x="232" y="669.09" text-anchor="middle" font-size="14" fill="#1b2340" class="f-tx">Bridge owl0</text>
+  </g>
+  <g id="node-pod-a">
+    <rect x="120" y="752" width="96" height="48" rx="4" fill="#dfe2f3" stroke="#1b2340" stroke-width="1.5" class="f-nf s-ns"/>
+    <text x="168" y="781.09" text-anchor="middle" font-size="14" fill="#1b2340" class="f-tx">Pod</text>
+  </g>
+  <g id="node-pod-b">
+    <rect x="248" y="752" width="96" height="48" rx="4" fill="#dfe2f3" stroke="#1b2340" stroke-width="1.5" class="f-nf s-ns"/>
+    <text x="296" y="781.09" text-anchor="middle" font-size="14" fill="#1b2340" class="f-tx">Pod</text>
+  </g>
+  <g id="node-routes">
+    <rect x="328" y="624" width="160" height="80" rx="4" fill="#dfe2f3" stroke="#1b2340" stroke-width="1.5" class="f-nf s-ns"/>
+    <text text-anchor="middle" font-size="14" fill="#1b2340" class="f-tx"><tspan x="408" y="659.09">Routes or VXLAN</tspan><tspan x="408" y="679.09">tunnel</tspan></text>
+  </g>
+  <g id="node-events">
+    <path d="M520 632 L632 632 L632 688 Q604 676 576 688 Q548 700 520 688 Z" fill="#dfe2f3" stroke="#1b2340" stroke-width="1.5" class="f-nf s-ns"/>
+    <text x="576" y="665.09" text-anchor="middle" font-size="14" fill="#1b2340" class="f-tx">Event log</text>
+  </g>
+  <g id="node-jaeger">
+    <rect x="168" y="872" width="96" height="48" rx="5" fill="#dfe2f3" stroke="#1b2340" stroke-width="1.5" stroke-dasharray="6 4" class="f-nf s-ns"/>
+    <text x="216" y="901.09" text-anchor="middle" font-size="14" fill="#1b2340" class="f-tx">Jaeger</text>
+  </g>
+  <g id="node-peer">
+    <rect x="296" y="872" width="128" height="48" rx="5" fill="#dfe2f3" stroke="#1b2340" stroke-width="1.5" stroke-dasharray="6 4" class="f-nf s-ns"/>
+    <text x="360" y="901.09" text-anchor="middle" font-size="14" fill="#1b2340" class="f-tx">Other nodes</text>
+  </g>
+  <g id="node-prom">
+    <rect x="456" y="872" width="128" height="48" rx="5" fill="#dfe2f3" stroke="#1b2340" stroke-width="1.5" stroke-dasharray="6 4" class="f-nf s-ns"/>
+    <text x="520" y="901.09" text-anchor="middle" font-size="14" fill="#1b2340" class="f-tx">Prometheus</text>
+  </g>
+  <g id="edge-owlctl--api">
+    <path d="M368 120 L368 168" fill="none" stroke="#1b2340" stroke-width="1.5" marker-end="url(#arrow)" class="s-ed"/>
+    <text x="409.39" y="148.37" text-anchor="middle" font-size="12" fill="#1b2340" class="f-tx">explain pod</text>
+  </g>
+  <g id="edge-api--agent">
+    <path d="M368 248 L368 328 L424 328 L424 504 L368 504 L368 528" fill="none" stroke="#1b2340" stroke-width="1.5" marker-start="url(#arrow-start)" marker-end="url(#arrow)" class="s-ed"/>
+    <text x="474.7" y="420.37" text-anchor="middle" font-size="12" fill="#1b2340" class="f-tx">state, node list</text>
+  </g>
+  <g id="edge-runtime--plugin">
+    <path d="M328 384 L328 432" fill="none" stroke="#1b2340" stroke-width="1.5" marker-end="url(#arrow)" class="s-ed"/>
+    <text x="264.01" y="412.37" text-anchor="middle" font-size="12" fill="#1b2340" class="f-tx">ADD, DEL, STATUS</text>
+  </g>
+  <g id="edge-plugin--agent">
+    <path d="M328 480 L328 528" fill="none" stroke="#1b2340" stroke-width="1.5" marker-end="url(#arrow)" class="s-ed"/>
+    <text x="286.1" y="508.37" text-anchor="middle" font-size="12" fill="#1b2340" class="f-tx">Unix socket</text>
+  </g>
+  <g id="edge-agent--ipam">
+    <path d="M280 576 L280 608 L88 608 L88 632" fill="none" stroke="#1b2340" stroke-width="1.5" marker-end="url(#arrow)" class="s-ed"/>
+    <text x="184" y="600.11" text-anchor="middle" font-size="12" fill="#1b2340" class="f-tx">lease address</text>
+  </g>
+  <g id="edge-agent--bridge">
+    <path d="M296 576 L296 616 L232 616 L232 640" fill="none" stroke="#1b2340" stroke-width="1.5" marker-end="url(#arrow)" class="s-ed"/>
+    <text x="184.09" y="632.37" text-anchor="middle" font-size="12" fill="#1b2340" class="f-tx">plug veth pair</text>
+  </g>
+  <g id="edge-bridge--pod-a">
+    <path d="M184 688 L184 752" fill="none" stroke="#1b2340" stroke-width="1.5" class="s-ed"/>
+  </g>
+  <g id="edge-bridge--pod-b">
+    <path d="M280 688 L280 752" fill="none" stroke="#1b2340" stroke-width="1.5" class="s-ed"/>
+  </g>
+  <g id="edge-agent--routes">
+    <path d="M344 576 L344 608 L408 608 L408 624" fill="none" stroke="#1b2340" stroke-width="1.5" marker-end="url(#arrow)" class="s-ed"/>
+    <text x="451.2" y="616.37" text-anchor="middle" font-size="12" fill="#1b2340" class="f-tx">keep in step</text>
+  </g>
+  <g id="edge-agent--jaeger">
+    <path d="M312 576 L312 744 L352 744 L352 848 L216 848 L216 872" fill="none" stroke="#1b2340" stroke-width="1.5" stroke-dasharray="6 4" marker-end="url(#arrow)" class="s-ed"/>
+    <text x="284" y="840.11" text-anchor="middle" font-size="12" fill="#1b2340" class="f-tx">a span per step</text>
+  </g>
+  <g id="edge-routes--peer">
+    <path d="M408 704 L408 792 L360 792 L360 872" fill="none" stroke="#1b2340" stroke-width="1.5" marker-start="url(#arrow-start)" marker-end="url(#arrow)" class="s-ed"/>
+    <text x="445.66" y="752.37" text-anchor="middle" font-size="12" fill="#1b2340" class="f-tx">pod traffic</text>
+  </g>
+  <g id="edge-agent--events">
+    <path d="M376 576 L376 592 L576 592 L576 632" fill="none" stroke="#1b2340" stroke-width="1.5" stroke-dasharray="6 4" marker-end="url(#arrow)" class="s-ed"/>
+    <text x="476" y="584.11" text-anchor="middle" font-size="12" fill="#1b2340" class="f-tx">a line per step</text>
+  </g>
+  <g id="edge-agent--prom">
+    <path d="M360 576 L360 600 L512 600 L512 848 L520 848 L520 872" fill="none" stroke="#1b2340" stroke-width="1.5" stroke-dasharray="6 4" marker-end="url(#arrow)" class="s-ed"/>
+    <text x="540.77" y="728.37" text-anchor="middle" font-size="12" fill="#1b2340" class="f-tx">metrics</text>
+  </g>
+</svg>

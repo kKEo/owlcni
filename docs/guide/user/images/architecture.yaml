@@ -1,0 +1,44 @@
+# The architecture of OwlCNI on one node, and what talks to it.
+# Render: make docs-diagrams
+version: 1
+diagram: flow
+title: OwlCNI architecture
+description: >-
+  On every node the container runtime starts the OwlCNI plugin for each pod.
+  The plugin hands the call to the OwlCNI agent, which leases an address,
+  connects the pod to the node bridge and keeps routes to the other nodes.
+  The agent writes an event log, sends traces to Jaeger and metrics to
+  Prometheus, and answers owlctl through the Kubernetes API server.
+direction: down
+max_width: 1100
+nodes:
+  - { id: owlctl, label: owlctl on your machine, kind: client }
+  - { id: api, label: Kubernetes API server, kind: service }
+  - { id: runtime, label: Container runtime, kind: service }
+  - { id: plugin, label: owlcni plugin, kind: box }
+  - { id: agent, label: owlcni-agent, kind: service, emphasis: true }
+  - { id: ipam, label: Leases, kind: datastore }
+  - { id: bridge, label: Bridge owl0, kind: box }
+  - { id: pod-a, label: Pod, kind: box }
+  - { id: pod-b, label: Pod, kind: box }
+  - { id: routes, label: Routes or VXLAN tunnel, kind: box }
+  - { id: events, label: Event log, kind: document }
+  - { id: jaeger, label: Jaeger, kind: external }
+  - { id: peer, label: Other nodes, kind: external }
+  - { id: prom, label: Prometheus, kind: external }
+groups:
+  - { id: node, label: One Kubernetes node, members: [runtime, plugin, agent, ipam, bridge, pod-a, pod-b, routes, events] }
+edges:
+  - "owlctl -> api: explain pod"
+  - "api <-> agent: state, node list"
+  - "runtime -> plugin: ADD, DEL, STATUS"
+  - "plugin -> agent: Unix socket"
+  - "agent -> ipam: lease address"
+  - "agent -> bridge: plug veth pair"
+  - "bridge -- pod-a"
+  - "bridge -- pod-b"
+  - "agent -> routes: keep in step"
+  - "agent --> jaeger: a span per step"
+  - "routes <-> peer: pod traffic"
+  - "agent --> events: a line per step"
+  - "agent --> prom: metrics"

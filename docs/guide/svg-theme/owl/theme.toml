@@ -1,0 +1,39 @@
+# The OwlCNI diagram theme for svggod: twilight blue ink on moonlight paper,
+# owl-eye amber for the part that matters. Check it with:
+#   svggod theme check docs/guide/svg-theme/owl
+version = 1
+name = "owl"
+description = "OwlCNI: twilight ink, moonlight paper, amber accent"
+
+[font]
+family = ["system-ui", "-apple-system", "Segoe UI", "Roboto", "sans-serif"]
+size = 14          # labels in boxes
+small = 12         # arrow labels, notes, legend, steps and caption
+
+[line]
+width = 1.5        # boxes and arrows
+thin = 1           # frames, notes and guide lines
+corner = 10        # rounded kinds (service, client, state) and frames; notes use half
+box_corner = 4     # the plain box
+
+[light]
+background = "#f3f4fa"
+text = "#1b2340"
+muted = "#565b7c"
+node_fill = "#dfe2f3"
+node_stroke = "#1b2340"
+accent_fill = "#e89b2c"
+accent_text = "#1b2340"
+note_fill = "#ffffff"
+edge = "#1b2340"
+
+[dark]
+background = "#161b33"
+text = "#eceefa"
+muted = "#a3a8c8"
+node_fill = "#262d52"
+node_stroke = "#a3a8c8"
+accent_fill = "#f2b04a"
+accent_text = "#161b33"
+note_fill = "#161b33"
+edge = "#eceefa"

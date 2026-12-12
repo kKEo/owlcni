@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-labelledby="owl-title owl-desc">
+  <title id="owl-title">OwlCNI</title>
+  <desc id="owl-desc">The face of an owl with two wide amber eyes, set close together like two linked network nodes.</desc>
+  <style>
+    .head { fill: #1b2340; }
+    .eye { fill: #f3f4fa; }
+    .iris { fill: #e89b2c; }
+    .pupil { fill: #1b2340; }
+    @media (prefers-color-scheme: dark) {
+      .head { fill: #eceefa; }
+      .eye { fill: #161b33; }
+      .iris { fill: #f2b04a; }
+      .pupil { fill: #161b33; }
+    }
+  </style>
+  <!-- Head: two short ear tufts, rounded sides, a round chin. -->
+  <path class="head" d="M11 9 L23 17.5 Q32 14.5 41 17.5 L53 9 Q56.5 20 56.5 33 A24.5 24.5 0 0 1 7.5 33 Q7.5 20 11 9 Z"/>
+  <!-- The eyes are two nodes that touch: a link. -->
+  <circle class="eye" cx="21.5" cy="33.5" r="11"/>
+  <circle class="eye" cx="42.5" cy="33.5" r="11"/>
+  <circle class="iris" cx="21.5" cy="33.5" r="6.5"/>
+  <circle class="iris" cx="42.5" cy="33.5" r="6.5"/>
+  <circle class="pupil" cx="21.5" cy="33.5" r="3.2"/>
+  <circle class="pupil" cx="42.5" cy="33.5" r="3.2"/>
+  <!-- The brow: a shallow wedge over the eyes: attentive, not angry. -->
+  <path class="head" d="M10 16 L32 25.5 L54 16 L54 21.5 L32 30.5 L10 21.5 Z"/>
+  <!-- Beak. -->
+  <path class="iris" d="M32 39.5 L28.4 45.5 L32 51.5 L35.6 45.5 Z"/>
+</svg>
