@@ -17,6 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/kKEo/owlcni/internal/api"
 	"github.com/kKEo/owlcni/pkg/agent"
 	"github.com/kKEo/owlcni/pkg/cni"
 	"github.com/kKEo/owlcni/pkg/iface"
@@ -275,7 +276,7 @@ func TestStateAPI(t *testing.T) {
 	}
 
 	code, body := get("/state")
-	var st State
+	var st api.State
 	if err := json.Unmarshal([]byte(body), &st); err != nil || code != 200 {
 		t.Fatalf("GET /state = %d, %v\n%s", code, err, body)
 	}
@@ -312,5 +313,156 @@ func TestWaitForPodCIDR(t *testing.T) {
 	}
 	if _, err := waitForPodCIDR(context.Background(), client, "nope", 0); err == nil || !strings.Contains(err.Error(), "OWLCNI_NODE_NAME") {
 		t.Errorf("an unknown node: err = %v; want one that names OWLCNI_NODE_NAME", err)
+	}
+}
+
+// apiServer is a stateServer over a temporary directory with one pod,
+// shop/web-1 (container c1), and the events of the ADD that built it.
+func apiServer(t *testing.T, live *iface.State) (*httptest.Server, string) {
+	t.Helper()
+	dir := t.TempDir()
+	_, subnet, _ := net.ParseCIDR("10.244.1.0/24")
+	alloc, err := ipam.NewFile(filepath.Join(dir, "ipam"), subnet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := alloc.Allocate(context.Background(), "c1", "eth0", "shop/web-1"); err != nil {
+		t.Fatal(err)
+	}
+	records := iface.Records{Dir: filepath.Join(dir, "ifaces")}
+	att := &iface.Attachment{
+		ContainerID: "c1", IfName: "eth0", Netns: "/run/netns/x",
+		Bridge: iface.Link{Name: "owl0"}, Host: iface.Link{Name: "owl1a2b"}, Pod: iface.Link{Name: "eth0", MAC: "02:00:00:00:00:02"},
+		Address: "10.244.1.2/24", Gateway: "10.244.1.1",
+	}
+	if err := records.Save(att); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(dir, "events.jsonl")
+	sink := observe.FileSink{Path: log}
+	for _, e := range []observe.Event{
+		{TraceID: "old", Verb: "ADD", Pod: "shop/web-1", ContainerID: "c0", Step: "ipam.allocate", Result: "ok"},
+		{TraceID: "t1", Verb: "ADD", Pod: "shop/web-1", ContainerID: "c1", Step: "ipam.allocate", Result: "ok"},
+		{TraceID: "t1", Verb: "ADD", Pod: "shop/web-1", ContainerID: "c1", Step: "iface.veth.create", Result: "ok"},
+		{TraceID: "t2", Verb: "CHECK", Pod: "shop/web-1", ContainerID: "c1", Step: "x", Result: "ok"},
+		{TraceID: "t3", Verb: "ADD", Pod: "shop/other", ContainerID: "c9", Step: "ipam.allocate", Result: "ok"},
+	} {
+		if err := sink.Write(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &stateServer{
+		node: "worker", version: "test", podCIDR: "10.244.1.0/24", bridge: "owl0",
+		alloc: alloc, records: records, router: &fakeRouter{}, metrics: observe.NewMetrics(),
+		eventLog: log,
+		inspect: func(context.Context, string, string, string) (*iface.State, error) {
+			return live, nil
+		},
+		conf: cni.NetConf{Subnet: "10.244.1.0/24", Bridge: "owl0", DataDir: dir},
+	}
+	srv := httptest.NewServer(s.handler())
+	t.Cleanup(srv.Close)
+	return srv, dir
+}
+
+func getJSON(t *testing.T, url string, into any) int {
+	t.Helper()
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if err := json.NewDecoder(resp.Body).Decode(into); err != nil {
+		t.Fatalf("GET %s: the answer is not JSON: %v", url, err)
+	}
+	return resp.StatusCode
+}
+
+func TestPodReport(t *testing.T) {
+	healthy := &iface.State{
+		HostVeth: "owl1a2b", HostExists: true, HostUp: true, HostMaster: "owl0",
+		NetnsExists: true, PodExists: true, PodUp: true, PodMAC: "02:00:00:00:00:02",
+		PodAddresses: []string{"10.244.1.2/24"}, DefaultGateway: "10.244.1.1",
+	}
+	srv, _ := apiServer(t, healthy)
+	var r api.PodReport
+	if code := getJSON(t, srv.URL+"/pods/shop/web-1", &r); code != 200 {
+		t.Fatalf("status %d", code)
+	}
+	if r.Lease == nil || r.Lease.IP.String() != "10.244.1.2" || r.Attachment == nil || r.Live == nil {
+		t.Fatalf("report = %+v", r)
+	}
+	if len(r.Differences) != 0 {
+		t.Errorf("a healthy pod has differences: %v", r.Differences)
+	}
+	// The steps are those of the ADD for this container, not of an older
+	// container of the same pod, of CHECK, or of another pod.
+	if r.TraceID != "t1" || len(r.Steps) != 2 || r.Steps[1].Step != "iface.veth.create" {
+		t.Errorf("trace %q, steps %+v", r.TraceID, r.Steps)
+	}
+
+	// Somebody removed the pod's default route and unplugged the veth.
+	broken := *healthy
+	broken.DefaultGateway, broken.HostMaster = "", ""
+	srv, _ = apiServer(t, &broken)
+	r = api.PodReport{}
+	getJSON(t, srv.URL+"/pods/shop/web-1", &r)
+	if len(r.Differences) != 2 {
+		t.Errorf("differences = %v; want one for the route and one for the bridge", r.Differences)
+	}
+
+	var p api.Problem
+	if code := getJSON(t, srv.URL+"/pods/shop/nope", &p); code != 404 || !strings.Contains(p.Message, "kubectl get pod -o wide") {
+		t.Errorf("unknown pod: status %d, message %q", code, p.Message)
+	}
+}
+
+func TestEventsAPI(t *testing.T) {
+	srv, _ := apiServer(t, nil)
+	var ev api.Events
+	if code := getJSON(t, srv.URL+"/events", &ev); code != 200 || len(ev.Events) != 5 || ev.Node != "worker" {
+		t.Fatalf("all events: status %d, %d events", code, len(ev.Events))
+	}
+	getJSON(t, srv.URL+"/events?pod=shop/web-1&verb=ADD", &ev)
+	if len(ev.Events) != 3 {
+		t.Errorf("pod and verb filter: %d events, want 3", len(ev.Events))
+	}
+	getJSON(t, srv.URL+"/events?trace=t1&limit=1", &ev)
+	if len(ev.Events) != 1 || ev.Events[0].Step != "iface.veth.create" {
+		t.Errorf("limit must keep the newest: %+v", ev.Events)
+	}
+	var p api.Problem
+	if code := getJSON(t, srv.URL+"/events?limit=many", &p); code != 400 || !strings.Contains(p.Message, "limit") {
+		t.Errorf("bad limit: status %d, %q", code, p.Message)
+	}
+}
+
+func TestDryRunAPI(t *testing.T) {
+	srv, dir := apiServer(t, nil)
+	var d api.DryRun
+	if code := getJSON(t, srv.URL+"/dry-run?pod=shop/new", &d); code != 200 {
+		t.Fatalf("status %d", code)
+	}
+	if d.Pod != "shop/new" || len(d.Steps) == 0 || d.Steps[0].Step != "ipam.allocate" || d.Steps[0].Result != observe.ResultDryRun {
+		t.Fatalf("dry run = %+v", d)
+	}
+	// .2 is taken by web-1, so the new pod would get .3.
+	after, _ := json.Marshal(d.Steps[0].After)
+	if !strings.Contains(string(after), `"ip":"10.244.1.3"`) {
+		t.Errorf("planned address: %s", after)
+	}
+	// Nothing was taken, and the node's event log did not grow.
+	leases, _ := filepath.Glob(filepath.Join(dir, "ipam", "*.json"))
+	if len(leases) != 1 {
+		t.Errorf("the dry run changed the leases: %v", leases)
+	}
+	var ev api.Events
+	getJSON(t, srv.URL+"/events", &ev)
+	if len(ev.Events) != 5 {
+		t.Errorf("the dry run wrote %d event(s) to the node's log", len(ev.Events)-5)
+	}
+	var p api.Problem
+	if code := getJSON(t, srv.URL+"/dry-run?pod=nonamespace", &p); code != 400 {
+		t.Errorf("pod without a namespace: status %d", code)
 	}
 }

@@ -1,7 +1,10 @@
 package observe
 
 import (
+	"bufio"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
@@ -99,4 +102,41 @@ func (s *MemorySink) Steps() []string {
 		steps = append(steps, e.Step)
 	}
 	return steps
+}
+
+// ReadEvents returns the events in the log at path that keep accepts, oldest
+// first. With limit > 0 only the newest limit of them are returned. A log
+// that does not exist yet has no events. Lines that are not events (a line
+// cut off by a full disk, say) are skipped.
+func ReadEvents(path string, limit int, keep func(Event) bool) ([]Event, error) {
+	f, err := os.Open(path) // #nosec G304 -- the event log's path is the agent's own setting
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	var out []Event
+	sc := bufio.NewScanner(f)
+	// An event can carry a whole nftables table as its state.
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		var e Event
+		if json.Unmarshal(sc.Bytes(), &e) != nil || e.Step == "" {
+			continue
+		}
+		if keep != nil && !keep(e) {
+			continue
+		}
+		out = append(out, e)
+		if limit > 0 && len(out) > 2*limit {
+			out = append(out[:0], out[len(out)-limit:]...)
+		}
+	}
+	if limit > 0 && len(out) > limit {
+		out = out[len(out)-limit:]
+	}
+	return out, sc.Err()
 }

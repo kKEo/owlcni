@@ -119,9 +119,18 @@ func Run(ctx context.Context, client kubernetes.Interface, o Options) error {
 	// 5. Routes to the other nodes, kept in step with the cluster.
 	router := route.NewStatic()
 	router.Recorder = rec
+	conf := cni.NetConf{
+		AgentSocket: o.Socket,
+		Subnet:      podCIDR,
+		Bridge:      o.Bridge,
+		MTU:         o.MTU,
+		DataDir:     o.DataDir,
+		FailStep:    o.FailStep,
+	}
 	state := &stateServer{
 		node: o.Node, version: o.Version, podCIDR: podCIDR, bridge: o.Bridge,
 		alloc: alloc, records: iface.Records{Dir: o.DataDir + "/ifaces"}, router: router, metrics: metrics,
+		eventLog: o.EventLog, inspect: iface.New(o.DataDir + "/ifaces").Inspect, conf: conf,
 	}
 	routes, factory, err := newRouteController(client, o.Node, router, state.setWanted)
 	if err != nil {
@@ -143,22 +152,15 @@ func Run(ctx context.Context, client kubernetes.Interface, o Options) error {
 		return fmt.Errorf("cannot listen on %s for metrics and state: another program on the node uses the port; set OWLCNI_HTTP_ADDR to a free one: %w", o.HTTPAddr, err)
 	}
 	go func() { errs <- state.serve(ctx, hl) }()
-	slog.Info("serving /metrics, /healthz and /state", "addr", o.HTTPAddr)
+	slog.Info("serving /metrics, /healthz and the state API", "addr", o.HTTPAddr)
 
 	// 7. Last, the config. The runtime reports the node's network as ready
 	// as soon as this file exists, so everything above must work first.
-	conf, err := InstallConfig(o.CNIConfDir, cni.NetConf{
-		AgentSocket: o.Socket,
-		Subnet:      podCIDR,
-		Bridge:      o.Bridge,
-		MTU:         o.MTU,
-		DataDir:     o.DataDir,
-		FailStep:    o.FailStep,
-	})
+	confPath, err := InstallConfig(o.CNIConfDir, conf)
 	if err != nil {
 		return fmt.Errorf("%w. Check that the DaemonSet mounts the node's %s", err, o.CNIConfDir)
 	}
-	slog.Info("wrote the CNI config; the node can run pods now", "path", conf)
+	slog.Info("wrote the CNI config; the node can run pods now", "path", confPath)
 	if o.FailStep != "" {
 		slog.Warn("FAULT SWITCH ON: this step fails on purpose in every call; unset OWLCNI_FAIL_STEP to switch it off", "step", o.FailStep)
 	}
