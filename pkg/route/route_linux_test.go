@@ -121,3 +121,155 @@ func TestRealNAT(t *testing.T) {
 		}
 	})
 }
+
+// twoNodes builds two namespaces joined by a veth pair, 172.18.0.2 and
+// 172.18.0.3: two nodes on one network.
+func twoNodes(t *testing.T) (a, b ns.NetNS) {
+	t.Helper()
+	var nodes []ns.NetNS
+	for i := 0; i < 2; i++ {
+		n, err := testutils.NewNS()
+		if err != nil {
+			t.Fatalf("create a network namespace (run as root, see `make test-netns`): %v", err)
+		}
+		t.Cleanup(func() {
+			_ = n.Close()
+			_ = testutils.UnmountNS(n)
+		})
+		nodes = append(nodes, n)
+	}
+	a, b = nodes[0], nodes[1]
+	err := a.Do(func(ns.NetNS) error {
+		attrs := netlink.NewLinkAttrs()
+		attrs.Name = "eth0"
+		return netlink.LinkAdd(&netlink.Veth{LinkAttrs: attrs, PeerName: "eth0", PeerNamespace: netlink.NsFd(int(b.Fd()))})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, n := range nodes {
+		err := n.Do(func(ns.NetNS) error {
+			eth, err := netlink.LinkByName("eth0")
+			if err != nil {
+				return err
+			}
+			if err := netlink.AddrAdd(eth, &netlink.Addr{IPNet: &net.IPNet{IP: net.IPv4(172, 18, 0, byte(2+i)), Mask: net.CIDRMask(24, 32)}}); err != nil {
+				return err
+			}
+			return netlink.LinkSetUp(eth)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return a, b
+}
+
+func TestRealVXLANTunnel(t *testing.T) {
+	a, b := twoNodes(t)
+	ctx := context.Background()
+	type node struct {
+		ns   ns.NetNS
+		cfg  VXLANConfig
+		peer NodeRoute
+	}
+	nodes := []node{
+		{a, VXLANConfig{NodeIP: "172.18.0.2", PodCIDR: "10.244.1.0/24"}, NodeRoute{Node: "b", PodCIDR: "10.244.2.0/24", Via: "172.18.0.3"}},
+		{b, VXLANConfig{NodeIP: "172.18.0.3", PodCIDR: "10.244.2.0/24"}, NodeRoute{Node: "a", PodCIDR: "10.244.1.0/24", Via: "172.18.0.2"}},
+	}
+	for _, n := range nodes {
+		_ = n.ns.Do(func(ns.NetNS) error {
+			v := NewVXLAN(n.cfg)
+			if err := v.Sync(ctx, []NodeRoute{n.peer}); err != nil {
+				t.Fatalf("Sync on %s: %v", n.cfg.NodeIP, err)
+			}
+			got, err := v.List(ctx)
+			if err != nil || len(got) != 1 || got[0].PodCIDR != n.peer.PodCIDR || got[0].Via != n.peer.Via {
+				t.Errorf("List on %s = %+v, %v", n.cfg.NodeIP, got, err)
+			}
+			// What the kernel has must count as "nothing to do", or the
+			// agent would rebuild the tunnel on every sync.
+			k := netlinkVXLAN{}
+			want, err := k.want(n.cfg)
+			if err != nil || *k.device() != *want {
+				t.Errorf("device on %s = %+v, want %+v (%v)", n.cfg.NodeIP, k.device(), want, err)
+			}
+			return nil
+		})
+	}
+
+	// From a's tunnel end to b's: the packet crosses in UDP.
+	_ = a.Do(func(ns.NetNS) error {
+		out, err := exec.Command("ping", "-c", "1", "-W", "2", "10.244.2.0").CombinedOutput()
+		if err != nil {
+			more, _ := exec.Command("sh", "-c", "ip -d link show owlvx0; ip route; ip neigh; bridge fdb show dev owlvx0").CombinedOutput()
+			t.Errorf("no answer through the tunnel: %v\n%s\n%s", err, out, more)
+		}
+		stats, _ := exec.Command("ip", "-s", "link", "show", VXLANDevice).CombinedOutput()
+		if !strings.Contains(string(stats), "vxlan") && !strings.Contains(string(stats), VXLANDevice) {
+			t.Errorf("no %s: %s", VXLANDevice, stats)
+		}
+		return nil
+	})
+
+	// The peer moves to another address; then it leaves; then the tunnel goes.
+	_ = a.Do(func(ns.NetNS) error {
+		v := NewVXLAN(nodes[0].cfg)
+		moved := nodes[0].peer
+		moved.Via = "172.18.0.9"
+		if err := v.Sync(ctx, []NodeRoute{moved}); err != nil {
+			t.Fatal(err)
+		}
+		fdb, _ := exec.Command("bridge", "fdb", "show", "dev", VXLANDevice).CombinedOutput()
+		if !strings.Contains(string(fdb), "dst 172.18.0.9") || strings.Contains(string(fdb), "dst 172.18.0.3") {
+			t.Errorf("the FDB entry did not follow the node:\n%s", fdb)
+		}
+		if err := v.Sync(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+		out, _ := exec.Command("sh", "-c", "ip route show proto 158; ip neigh show dev owlvx0; bridge fdb show dev owlvx0 | grep dst").CombinedOutput()
+		if strings.TrimSpace(string(out)) != "" {
+			t.Errorf("entries are left after the peer went:\n%s", out)
+		}
+		if err := RemoveVXLANDevice(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := netlink.LinkByName(VXLANDevice); err == nil {
+			t.Errorf("%s is still there", VXLANDevice)
+		}
+		return nil
+	})
+}
+
+// A node switched from static routes to VXLAN, and back: each module must
+// take over the other's routes instead of failing on them.
+func TestRealSwitchBetweenModules(t *testing.T) {
+	inNode(t, func() {
+		ctx := context.Background()
+		peers := []NodeRoute{{Node: "worker", PodCIDR: "10.244.1.0/24", Via: "172.18.0.3"}}
+		static := NewStatic()
+		vx := NewVXLAN(VXLANConfig{NodeIP: "172.18.0.2", PodCIDR: "10.244.0.0/24"})
+
+		if err := static.Sync(ctx, peers); err != nil {
+			t.Fatal(err)
+		}
+		if err := vx.Sync(ctx, peers); err != nil {
+			t.Fatalf("VXLAN over static routes: %v", err)
+		}
+		out, _ := exec.Command("ip", "route", "show", "proto", "158").CombinedOutput()
+		if !strings.Contains(string(out), "10.244.1.0/24 via 10.244.1.0 dev owlvx0") || strings.Count(string(out), "10.244.1.0/24") != 1 {
+			t.Errorf("after the switch to VXLAN:\n%s", out)
+		}
+
+		if err := RemoveVXLANDevice(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := static.Sync(ctx, peers); err != nil {
+			t.Fatalf("static after VXLAN: %v", err)
+		}
+		out, _ = exec.Command("ip", "route", "show", "proto", "158").CombinedOutput()
+		if !strings.Contains(string(out), "10.244.1.0/24 via 172.18.0.3") {
+			t.Errorf("after the switch back to static:\n%s", out)
+		}
+	})
+}

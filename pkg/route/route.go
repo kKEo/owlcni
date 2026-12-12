@@ -83,35 +83,9 @@ func (s *Static) Sync(ctx context.Context, desired []NodeRoute) error {
 	if err != nil {
 		return fmt.Errorf("read the node's routes: %w", err)
 	}
-	current := map[string]NodeRoute{}
-	for _, r := range have {
-		current[r.PodCIDR] = r
-	}
-	want := map[string]NodeRoute{}
-	for _, r := range desired {
-		want[r.PodCIDR] = r
-	}
-
-	var add, change, remove []NodeRoute
-	for cidr, w := range want {
-		c, ok := current[cidr]
-		switch {
-		case !ok:
-			add = append(add, w)
-		case c.Via != w.Via:
-			change = append(change, w)
-		}
-	}
-	for cidr, c := range current {
-		if _, ok := want[cidr]; !ok {
-			remove = append(remove, c)
-		}
-	}
+	add, change, remove, current := diff(have, desired)
 	if len(add)+len(change)+len(remove) == 0 {
 		return nil
-	}
-	for _, l := range [][]NodeRoute{add, change, remove} {
-		sort.Slice(l, func(i, j int) bool { return l[i].PodCIDR < l[j].PodCIDR })
 	}
 
 	ctx, end := s.Recorder.StartTask(ctx, "ROUTES")
@@ -134,4 +108,36 @@ func (s *Static) Sync(ctx context.Context, desired []NodeRoute) error {
 	err = errors.Join(errs...)
 	end(err)
 	return err
+}
+
+// diff compares the routes a node has with the routes it should have, by
+// pod range. change holds the desired form of routes whose next hop differs;
+// current maps each pod range to what is there now.
+func diff(have, desired []NodeRoute) (add, change, remove []NodeRoute, current map[string]NodeRoute) {
+	current = map[string]NodeRoute{}
+	for _, r := range have {
+		current[r.PodCIDR] = r
+	}
+	want := map[string]NodeRoute{}
+	for _, r := range desired {
+		want[r.PodCIDR] = r
+	}
+	for cidr, w := range want {
+		c, ok := current[cidr]
+		switch {
+		case !ok:
+			add = append(add, w)
+		case c.Via != w.Via:
+			change = append(change, w)
+		}
+	}
+	for cidr, c := range current {
+		if _, ok := want[cidr]; !ok {
+			remove = append(remove, c)
+		}
+	}
+	for _, l := range [][]NodeRoute{add, change, remove} {
+		sort.Slice(l, func(i, j int) bool { return l[i].PodCIDR < l[j].PodCIDR })
+	}
+	return add, change, remove, current
 }
