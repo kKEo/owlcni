@@ -1,6 +1,6 @@
 # pkg/observe: traces, events, metrics
 
-**Status:** traces and events built in Milestone 3; the metric set exists and is served by the agent from Milestone 4. Every other module calls it.
+**Status:** traces and events built in Milestone 3; background export, served metrics and Events on the Pod since Milestone 4. Every other module calls it.
 
 | Layer | Answers | Output |
 | --- | --- | --- |
@@ -58,3 +58,19 @@
 - The lab's Jaeger (`deploy/jaeger.yaml`) is one `hostNetwork` pod on the
   control-plane node, because pods cannot talk across nodes before
   Milestone 4. Its query API is `/api/v3/...` on port 16686.
+
+## As built (Milestone 4)
+
+- The agent has one `Recorder` for the life of the node. Its spans go out in
+  the background (the SDK's batcher, 5 s per export), so a collector that is
+  down no longer costs a call anything. The 500 ms flush remains only for a
+  plugin that runs without an agent.
+- `Recorder.StartTask(ctx, name)` opens a trace for work no CNI call asked
+  for: `NODE SETUP` at agent start and `ROUTES` for each route sync that
+  changes something. Their events carry that name where a call has its verb.
+- `Call.FailStep` carries the fault switch per call.
+- Metrics are served on `:9477/metrics` of every node and scraped by the
+  lab's Prometheus (`deploy/prometheus.yaml`).
+- Summary Events on the Pod: see docs/design/architecture.md.
+- Jaeger stays a `hostNetwork` pod on the control-plane node, so traces work
+  even when pod networking is what is broken.

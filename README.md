@@ -4,10 +4,11 @@ OwlCNI is a Kubernetes CNI plugin built for learning. Every action it takes on
 a node can be seen, traced back to the pod that caused it, and explained.
 Clarity comes first; performance and feature breadth come second.
 
-> **Status: Milestone 3, observability core.** Pods on the same node reach
-> each other, and every step OwlCNI takes for a pod is a span in a trace and a
-> line in an event log. Pods on different nodes do not reach each other yet:
-> that needs the agent (Milestone 4). See the [milestones](#milestones).
+> **Status: Milestone 4, agent and multi-node.** An agent on every node
+> installs the plugin, does the work of each CNI call and keeps routes to the
+> other nodes: pods reach pods on any node, Services and cluster DNS work.
+> Every step is a span in a trace and a line in an event log. `owlctl` is
+> next. See the [milestones](#milestones).
 
 ## Prerequisites
 
@@ -28,11 +29,13 @@ make test-netns   # tests with real bridges and namespaces, in a privileged cont
 make test-cnitool # ADD, CHECK and DEL driven by cnitool, no Kubernetes involved
 make lab          # 3-node kind cluster: 1 control plane, 2 workers, all NotReady
 make lab-status   # nodes, their PodCIDRs, and the kubelet's reason for (Not)Ready
-make lab-install  # copy owlcni and its config onto the nodes: they turn Ready
+make lab-install  # build the agent's image and start the agent on every node: they turn Ready
 make lab-calls    # every CNI call the runtime made, as JSON
-make lab-state    # each node's leases, attachment records and bridge
-make lab-observe  # start Jaeger in the lab and send the plugin's traces to it
+make lab-state    # each node's leases, attachment records, bridge and routes
+make lab-observe  # start Jaeger and Prometheus in the lab and send the traces to Jaeger
 make lab-events   # every step OwlCNI took, with the state before and after
+make lab-logs     # what the agents logged
+make test-e2e     # pods across nodes, Services, cleanup and traces, tested on the lab
 make lab-down     # delete the cluster
 ```
 
@@ -73,12 +76,14 @@ kubectl --context kind-owlcni describe node owlcni-worker | grep -A3 Taints
 The nodes still get a PodCIDR (`10.244.x.0/24`) from the controller manager,
 because the cluster has `podSubnet: 10.244.0.0/16`. OwlCNI's IPAM will use it.
 
-## Lab: installing the plugin and reading the conversation
+## Lab: installing OwlCNI and reading the conversation
 
-`make lab-install` copies the plugin to `/opt/cni/bin/owlcni` and
-[`lab/10-owlcni.conflist`](lab/10-owlcni.conflist) to `/etc/cni/net.d` on every
-node, with the node's own PodCIDR as `subnet`. The runtime now finds a CNI
-config, reports its network as ready, and the nodes turn `Ready`.
+`make lab-install` builds the agent's image, loads it onto the nodes and
+starts the agent as a DaemonSet ([`deploy/owlcni.yaml`](deploy/owlcni.yaml)).
+On its node each agent copies the plugin to `/opt/cni/bin/owlcni` and, once it
+can serve, writes `/etc/cni/net.d/10-owlcni.conflist` with the node's own
+PodCIDR as `subnet`. The runtime now finds a CNI config, the plugin answers
+`STATUS`, and the nodes turn `Ready`.
 
 Every call the runtime makes is recorded:
 
@@ -96,15 +101,21 @@ reach each other and their gateway; `make lab-state` shows the leases, the
 records and the bridge ports, and deleting the pods removes all of them.
 [lab/guides/02-single-node.md](lab/guides/02-single-node.md) walks through it.
 
-What does not work yet, and why: a pod cannot reach a pod on another node,
-because no node has a route to another node's pod range. Pods that need the
-API server or DNS across nodes may therefore not become ready. Routes
-arrive with the agent in Milestone 4.
+## Lab: pods on different nodes
+
+Each agent watches the cluster's nodes and keeps one route per other node,
+`<its PodCIDR> via <its address>`. It also switches packet forwarding on and
+writes two NAT rules. With that, a pod reaches pods on other nodes, Services,
+cluster DNS and addresses outside the cluster. When the agent on a node is
+down, the plugin answers `STATUS` with "the agent is not running" and the
+kubelet marks the node `NotReady` with that message; pods that run keep their
+network. [lab/guides/04-multi-node.md](lab/guides/04-multi-node.md) walks
+through it.
 
 ## Lab: watching OwlCNI work
 
-`make lab-observe` starts Jaeger in the lab and tells the plugin on every node
-to send its traces there. From then on each `ADD`, `DEL` and `CHECK` is one
+`make lab-observe` starts Jaeger and Prometheus in the lab and tells the agent
+on every node to send its traces to Jaeger. From then on each `ADD`, `DEL` and `CHECK` is one
 trace with a span per step (`ipam.allocate`, `iface.veth.create`, ...), and
 `make lab-events` prints the same steps with the state before and after.
 
@@ -122,15 +133,18 @@ make lab-install                             # switch the fault off again
 ```
 cmd/owlcni/        plugin binary called by the runtime (thin: parse, forward, return)
 cmd/owlcni-agent/  DaemonSet agent: installs binary and config, owns node state
+internal/daemon/   the agent's parts: install, route controller, pod Events, state API
+pkg/agent/         the wire between plugin and agent: JSON over a Unix socket
 cmd/owlctl/        explain and inspect tool
 pkg/cni/           spec types, verb dispatch, version handling
 pkg/ipam/          IPAM interface + file-backed allocator
 pkg/iface/         veth, bridge and netns setup
-pkg/route/         routing modules: static (first), vxlan (later)
+pkg/route/         routes to other nodes (static; vxlan later), forwarding, NAT rules
 pkg/observe/       traces, events, metrics: shared by all modules
 pkg/policy/        later, optional
 deploy/            DaemonSet, RBAC, CNI config, Jaeger and Prometheus manifests
 lab/               kind config, scripts, guides per milestone
+test/e2e/          tests that run against the lab cluster
 docs/design/       one short design note per module
 ```
 
@@ -143,8 +157,8 @@ Start with [docs/design/README.md](docs/design/README.md).
 | 0 | Foundations | `make lab` brings up 3 NotReady nodes and this README explains why |
 | 1 | Hello, CNI | A learner can read the exact runtime-to-plugin conversation for one pod |
 | 2 | Single-node pod networking | Two pods on one node ping each other; deleting them frees IPs and interfaces |
-| 3 | **Observability core** (this tree) | Every pod has a trace with a span per step; failures show as failed spans |
-| 4 | Agent and multi-node | Pods on different nodes talk; `STATUS` is not ready until the agent is up |
+| 3 | Observability core | Every pod has a trace with a span per step; failures show as failed spans |
+| 4 | **Agent and multi-node** (this tree) | Pods on different nodes talk; `STATUS` is not ready until the agent is up |
 | 5 | owlctl and the packet path | `owlctl explain pod/web-1` prints the full story with trace links |
 | 6 | Alternative dataplanes | The same tests pass on static routes and VXLAN |
 | 7 | Curriculum | Someone new can follow the guides from Milestone 0 to 6 alone |

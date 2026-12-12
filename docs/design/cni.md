@@ -1,6 +1,6 @@
 # pkg/cni: spec, verbs and versions
 
-**Status:** `ADD`, `DEL` and `CHECK` are real, logged and traced (Milestone 3). `GC` and a `STATUS` that depends on the agent arrive in Milestone 4.
+**Status:** all verbs are real (Milestone 4): `ADD`, `DEL`, `CHECK` and `GC` are logged and traced, and `STATUS` depends on the agent.
 
 OwlCNI targets [CNI spec 1.1.0](https://github.com/containernetworking/cni/blob/main/SPEC.md)
 and also answers for 1.0.0. The verbs a 1.1.0 plugin handles:
@@ -74,3 +74,22 @@ The verb logic is in `pkg/cni/verbs.go`.
 - A recorder that cannot be set up, an event log that cannot be written and a
   collector that cannot be reached never fail the call; each prints what to do
   on stderr.
+
+## As built (Milestone 4)
+
+- The verbs are methods behind `Handler` (`verbs.go`), which takes an
+  `agent.Request` and returns an `agent.Response`. `plugin.go` still lets the
+  library's `skel` validate the call and answer `VERSION`; for the other verbs
+  `dispatch` sends the request to the agent when the config has `agentSocket`
+  and to a `Handler` in its own process otherwise.
+- `STATUS` with an agent that does not answer: CNI error 50 ("plugin not
+  available"). The other verbs: error 11 ("try again later"). Both messages
+  name the socket and the `kubectl` commands to run.
+- `GC` releases every lease and removes every interface whose attachment is
+  not in `cni.dev/valid-attachments` (`cni.dev/attachments` is accepted too).
+  It carries on after an error and reports all of them. A request without the
+  list removes nothing; an empty list means that no pod is alive.
+- `failStep` is read per call, so the agent's single recorder can serve calls
+  with and without the fault.
+- `Conflist` (`config.go`) builds the conflist the agent writes.
+- The step list of `ADD` has one more entry, `iface.pod.announce`.

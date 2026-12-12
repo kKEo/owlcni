@@ -12,7 +12,7 @@ result and built no network. The conversation is the same today; only the
 
 ```sh
 make lab            # 3 nodes, all NotReady
-make lab-install    # plugin + config onto every node
+make lab-install    # the agent on every node; it installs plugin + config
 make lab-status     # the nodes are Ready now
 ```
 
@@ -36,7 +36,8 @@ stdin, what the plugin printed on stdout, the exit code and the duration.
 - **`ADD`** for `web-1`: `CNI_CONTAINERID` is the pod sandbox, `CNI_NETNS` the
   path of its network namespace, `CNI_IFNAME` is `eth0`, and `CNI_ARGS` carries
   `K8S_POD_NAMESPACE` and `K8S_POD_NAME`. stdin is the plugin's entry from the
-  conflist plus the `cniVersion` and `name` the runtime adds.
+  conflist plus the `cniVersion` and `name` the runtime adds. `agentSocket` in
+  it is where the plugin sends the call (see [guide 4](04-multi-node.md)).
 - **The `ADD` answer** on stdout: the interfaces and one address. The runtime
   takes the pod IP from it; it is what `kubectl get pods -o wide` shows.
 - **`DEL`** for `web-1`: the same container ID, and stdin now also holds

@@ -1,6 +1,6 @@
 # pkg/iface: bridge, veth and netns
 
-**Status:** built in Milestone 2 (`pkg/iface`); steps and events since Milestone 3.
+**Status:** built in Milestone 2 (`pkg/iface`); steps and events since Milestone 3; address announcement since Milestone 4.
 
 Plumbs a pod into the node:
 
@@ -53,6 +53,7 @@ the same as the reference `bridge` plugin, so the two can be read side by side.
 | `iface.pod.address` | add the pod's address | pod interface |
 | `iface.pod.up` | set the pod's interface up | pod interface |
 | `iface.pod.route` | add the pod's default route | pod interface |
+| `iface.pod.announce` | send a gratuitous ARP for the pod's address (Milestone 4) | pod interface |
 | `iface.record.save` | write the attachment record | record file |
 | `iface.veth.delete` | delete the host end, and with it the pod's end | host veth |
 | `iface.record.delete` | remove the attachment record | record file |
@@ -61,3 +62,22 @@ Before and after are a `LinkState`: exists, up, MAC, MTU, master, addresses
 and routes, read from the kernel around the change. A failed `ADD` shows
 `iface.veth.delete` twice: once as the rollback inside `Attach`, once from the
 verb's own cleanup, which finds nothing left to delete.
+
+## Address announcement (Milestone 4)
+
+The allocator hands out the lowest free address, so a new pod often gets the
+address of a pod that just left, with another MAC. The node and the other
+pods keep the old MAC in their ARP tables for up to a minute and send into
+the void until then. It showed in the lab as a Service whose new backend did
+not answer for the first seconds.
+
+`iface.pod.announce` sends one gratuitous ARP from the pod's interface: a
+broadcast ARP request for the pod's own address, which makes everyone who has
+an entry for that address take over the new MAC (`announce_linux.go`, a raw
+packet socket, 42 bytes).
+
+The kernel can do this by itself (`arp_notify`), and the reference bridge
+plugin relies on it. Here it came too early: the kernel sends when the pod's
+interface comes up, but the bridge starts forwarding on the port only after
+it has noticed the link, and dropped the frame. So the step waits until the
+node's end of the pair reports the link as up, and then sends.

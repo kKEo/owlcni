@@ -15,7 +15,7 @@ Three records describe the same call, and one ID ties them together:
 
 ```sh
 make lab            # skip if the lab is up
-make lab-observe    # starts Jaeger, reinstalls the plugin with its address
+make lab-observe    # starts Jaeger and Prometheus, restarts the agents with Jaeger's address
 ```
 
 In another terminal, keep the UI reachable:
@@ -47,6 +47,7 @@ CNI ADD
   iface.pod.address      address on eth0
   iface.pod.up           eth0 up
   iface.pod.route        default route via the gateway
+  iface.pod.announce     tell the neighbours which MAC has this address now
   iface.record.save      the attachment record
 ```
 
@@ -79,8 +80,9 @@ kubectl --context kind-owlcni run owl-broken --image=busybox:1.36 \
 kubectl --context kind-owlcni describe pod owl-broken | tail -5
 ```
 
-The pod stays in `ContainerCreating`, and the kubelet's event carries OwlCNI's
-message. In Jaeger the `CNI ADD` trace is marked as failed:
+The pod stays in `ContainerCreating`. Two events tell why: the kubelet's
+carries OwlCNI's message, and OwlCNI's own (`NetworkFailed`) adds the trace
+ID. In Jaeger the `CNI ADD` trace is marked as failed:
 
 - `iface.pod.route` is the red span; its error says that it failed on purpose.
 - After it come the spans of the cleanup: `iface.veth.delete`,
@@ -97,12 +99,25 @@ make lab-install
 kubectl --context kind-owlcni delete pod owl-broken
 ```
 
+## Metrics
+
+The agent counts what it does and serves the numbers on port 9477 of its
+node; `make lab-observe` starts a Prometheus that collects them.
+
+```sh
+kubectl --context kind-owlcni -n owlcni-system port-forward deploy/prometheus 9090
+```
+
+Open <http://localhost:9090> and try `owlcni_cni_calls_total`,
+`owlcni_ipam_addresses_leased` or
+`histogram_quantile(0.9, sum by (le, step) (rate(owlcni_step_duration_seconds_bucket[5m])))`.
+
 ## Without Jaeger
 
 Events are written with or without Jaeger. Traces are only sent when the
-config has `otlpEndpoint`; `make lab-install` sets it when the lab has a
-Jaeger. If Jaeger is down, each call waits up to half a second for it and
-then carries on: tracing never fails a pod's networking.
+agent knows a collector; `make lab-install` tells it when the lab has a
+Jaeger. The agent sends spans in the background, so a Jaeger that is down
+never slows a pod's networking.
 
 ## Break it and find out why
 

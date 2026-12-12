@@ -76,10 +76,10 @@ The bridge stays (it shows `DOWN` while it has no ports): the next pod uses it.
 CNI project's small reference runtime, against a plain network namespace.
 [`lab/cnitool.sh`](../cnitool.sh) is short enough to read from top to bottom.
 
-## What does not work yet
+## Across nodes
 
-A pod on `owlcni-worker` cannot reach a pod on `owlcni-worker2`: neither node
-knows a route to the other's pod range. Milestone 4 adds those routes.
+A pod on `owlcni-worker2` is not on this bridge. How it is reached is
+[guide 4](04-multi-node.md).
 
 ## Break it and find out why
 
