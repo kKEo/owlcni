@@ -5,9 +5,10 @@
 //
 // Spec: https://github.com/containernetworking/cni/blob/main/SPEC.md
 //
-// Milestone 3: ADD, DEL and CHECK are real (verbs.go) and each of them is
-// one trace: observed() in verbs.go starts it, pkg/observe records the steps. They use pkg/ipam for
-// the address and pkg/iface for the bridge and the veth pair; GC does nothing
-// until the agent arrives in Milestone 4. Every call is recorded in the call
-// log (calllog.go). Design note: docs/design/cni.md
+// Milestone 4: the verbs live in Handler (verbs.go). The plugin (plugin.go)
+// hands each call to the agent's socket when the config names one, and runs
+// a Handler in its own process otherwise. ADD, DEL, CHECK and GC are one
+// trace each; they use pkg/ipam for the address and pkg/iface for the bridge
+// and the veth pair. Every call is recorded in the call log (calllog.go).
+// Design note: docs/design/cni.md
 package cni
