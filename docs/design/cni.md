@@ -93,3 +93,12 @@ The verb logic is in `pkg/cni/verbs.go`.
   with and without the fault.
 - `Conflist` (`config.go`) builds the conflist the agent writes.
 - The step list of `ADD` has one more entry, `iface.pod.announce`.
+
+## As built (Milestone 5)
+
+- `agent.Request` has `explain`; the plugin sets it from `OWLCNI_EXPLAIN`.
+  The handler then runs the verb as a dry run and still answers in the
+  normal shape: `ADD` returns the address and interface names the pod would
+  get (without MACs, which only a real interface has).
+- `Stdin` (`config.go`) builds the config the runtime would send for the
+  network `Conflist` describes; the agent's dry run uses it.

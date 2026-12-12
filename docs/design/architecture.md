@@ -1,6 +1,6 @@
 # Architecture: plugin, agent, owlctl
 
-**Status:** plugin and agent are built (Milestone 4); owlctl is design only.
+**Status:** plugin, agent and owlctl are built (Milestone 5).
 
 OwlCNI has three programs.
 
@@ -13,8 +13,8 @@ OwlCNI has three programs.
   `/opt/cni/bin` and the config into `/etc/cni/net.d`, reads the node's
   PodCIDR, owns node state (leases, interface records), programs routes to
   other nodes and exports traces, events and metrics.
-- **`owlctl`, the inspection tool.** Reads lease files, interface records and
-  live netlink state and explains a pod's network setup.
+- **`owlctl`, the inspection tool.** Asks the agents for leases, interface
+  records, live kernel state and events, and explains a pod's network setup.
 
 Why split plugin and agent: the plugin is a short-lived process, so anything
 that must survive between calls (state, metrics, a trace exporter) lives in the
@@ -80,3 +80,41 @@ authenticating proxy in front.
 network: it creates interfaces, enters pods' network namespaces and writes
 `/proc/sys` and nftables rules. Its ServiceAccount may read nodes and create
 events, nothing else.
+
+## As built (Milestone 5)
+
+**owlctl runs on a laptop** and needs a kubeconfig, nothing else. It finds a
+pod's node through the Kubernetes API and reads that node's agent through the
+API server's node proxy, `/api/v1/nodes/<node>:9477/proxy/<path>`. Nobody has
+to SSH or exec into a node. The user needs `get` on `nodes/proxy`.
+
+**The agent's read-only API** (`internal/api` holds the types both sides use):
+
+| Path | Answer |
+| --- | --- |
+| `GET /state` | the node: leases, attachment records, routes wanted and installed |
+| `GET /pods/<namespace>/<name>` | one pod: lease, record, live kernel state, their differences, the steps of the `ADD` that built it |
+| `GET /events?pod=&trace=&verb=&limit=` | the node's event log, filtered |
+| `GET /dry-run?pod=<namespace>/<name>` | what `ADD` would do for a new pod, as steps |
+
+**Commands** (`internal/ctl`): `explain pod/NAME`, `explain --dry-run
+node/NAME`, `leases`, `routes`, `events`; `-o json` prints the agent's answer
+unchanged. `routes` exits with 3 when a route is missing, wrong or left over,
+so a script can test for it. Every error says what to do; a pod that uses the
+node's network or is not scheduled gets its own sentence.
+
+**"Recorded against live"** in `explain` is the same comparison `CHECK` makes
+(`iface.Verify`), run by the agent at the moment of the question.
+
+**The dry run** uses the real verb logic and the real modules with every
+change skipped (see docs/design/observe.md). The agent runs it with a
+recorder of its own, so a dry run adds nothing to the node's event log,
+traces or metrics.
+
+**Not built: the packet tracer.** The plan lists an eBPF tracer
+(`owlctl trace-packet`) as the optional last step of this milestone. It is
+left out; the packet path is described hop by hop in lab/guides/04 instead.
+
+**Known limit.** The event log grows without bound and `explain` reads it
+whole to find a pod's `ADD`. Fine for a lab; a long-lived node would need
+rotation.

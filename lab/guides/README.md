@@ -10,3 +10,4 @@ find out why" exercises in Milestone 7.
 | [02-single-node.md](02-single-node.md) | 2, Single-node pod networking |
 | [03-observability.md](03-observability.md) | 3, Observability core |
 | [04-multi-node.md](04-multi-node.md) | 4, Agent and multi-node |
+| [05-owlctl.md](05-owlctl.md) | 5, owlctl and the packet path |

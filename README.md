@@ -4,11 +4,11 @@ OwlCNI is a Kubernetes CNI plugin built for learning. Every action it takes on
 a node can be seen, traced back to the pod that caused it, and explained.
 Clarity comes first; performance and feature breadth come second.
 
-> **Status: Milestone 4, agent and multi-node.** An agent on every node
-> installs the plugin, does the work of each CNI call and keeps routes to the
-> other nodes: pods reach pods on any node, Services and cluster DNS work.
-> Every step is a span in a trace and a line in an event log. `owlctl` is
-> next. See the [milestones](#milestones).
+> **Status: Milestone 5, owlctl.** Pods reach pods on any node, Services and
+> cluster DNS work, and every step OwlCNI takes is a span in a trace and a line
+> in an event log. `owlctl explain pod/NAME` tells a pod's whole network story,
+> and a dry run shows what `ADD` would do without doing it. See the
+> [milestones](#milestones).
 
 ## Prerequisites
 
@@ -36,6 +36,7 @@ make lab-observe  # start Jaeger and Prometheus in the lab and send the traces t
 make lab-events   # every step OwlCNI took, with the state before and after
 make lab-logs     # what the agents logged
 make test-e2e     # pods across nodes, Services, cleanup and traces, tested on the lab
+bin/owlctl help   # explain a pod, list leases, routes and events, dry-run an ADD
 make lab-down     # delete the cluster
 ```
 
@@ -128,6 +129,21 @@ make lab-install                             # switch the fault off again
 
 [lab/guides/03-observability.md](lab/guides/03-observability.md) walks through it.
 
+## Lab: asking owlctl
+
+`owlctl` runs on your machine and reads the agents through the Kubernetes API
+server, so it needs only a kubeconfig.
+
+```sh
+bin/owlctl explain pod/web-1                    # address, interfaces, routes, record against kernel, trace
+bin/owlctl explain --dry-run node/owlcni-worker # what ADD would do for a new pod, nothing is changed
+bin/owlctl leases                               # pod addresses in use, on every node
+bin/owlctl routes                               # routes between nodes, wanted against installed
+bin/owlctl events --pod default/web-1 --full    # the steps, with the state before and after
+```
+
+[lab/guides/05-owlctl.md](lab/guides/05-owlctl.md) walks through it.
+
 ## Repository layout
 
 ```
@@ -136,6 +152,8 @@ cmd/owlcni-agent/  DaemonSet agent: installs binary and config, owns node state
 internal/daemon/   the agent's parts: install, route controller, pod Events, state API
 pkg/agent/         the wire between plugin and agent: JSON over a Unix socket
 cmd/owlctl/        explain and inspect tool
+internal/ctl/      owlctl's commands and output
+internal/api/      what the agent answers on its HTTP port and owlctl reads
 pkg/cni/           spec types, verb dispatch, version handling
 pkg/ipam/          IPAM interface + file-backed allocator
 pkg/iface/         veth, bridge and netns setup
@@ -158,8 +176,8 @@ Start with [docs/design/README.md](docs/design/README.md).
 | 1 | Hello, CNI | A learner can read the exact runtime-to-plugin conversation for one pod |
 | 2 | Single-node pod networking | Two pods on one node ping each other; deleting them frees IPs and interfaces |
 | 3 | Observability core | Every pod has a trace with a span per step; failures show as failed spans |
-| 4 | **Agent and multi-node** (this tree) | Pods on different nodes talk; `STATUS` is not ready until the agent is up |
-| 5 | owlctl and the packet path | `owlctl explain pod/web-1` prints the full story with trace links |
+| 4 | Agent and multi-node | Pods on different nodes talk; `STATUS` is not ready until the agent is up |
+| 5 | **owlctl and the packet path** (this tree) | `owlctl explain pod/web-1` prints the full story with trace links |
 | 6 | Alternative dataplanes | The same tests pass on static routes and VXLAN |
 | 7 | Curriculum | Someone new can follow the guides from Milestone 0 to 6 alone |
 

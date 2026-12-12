@@ -24,7 +24,7 @@
 - No side effect without an event.
 - A failed step closes its span with the error, the step and the partial state.
 - Span export is asynchronous and never blocks the kubelet's call.
-- `--explain` mode emits the events a step would produce and changes nothing.
+- Explain mode (a dry run) emits the events a step would produce and changes nothing.
 
 ## As built (Milestone 3)
 
@@ -74,3 +74,24 @@
 - Summary Events on the Pod: see docs/design/architecture.md.
 - Jaeger stays a `hostNetwork` pod on the control-plane node, so traces work
   even when pod networking is what is broken.
+
+## As built (Milestone 5): the dry run
+
+- `observe.WithExplain(ctx)` marks a call as a dry run. `Step` then never
+  calls its function. Because every change to a node happens inside a step,
+  such a call cannot change anything: that is the whole safety argument, and
+  it holds for modules written later too.
+- `StepPlanned(ctx, name, object, before, planned, fn)` is `Step` for a step
+  that can say beforehand what the object will look like. In a dry run the
+  event carries `planned` as `after` and `"result": "dry-run"`. IPAM plans the
+  address it would hand out; the plumber plans each interface state.
+- Code between two steps asks `observe.Explaining(ctx)` where it needs
+  something an earlier step would have created (the pod's namespace, a new
+  link's MAC).
+- A dry run is not counted in the metrics, and the fault switch does not fire
+  in it. Its spans carry `owlcni.dry_run=true`.
+- How to ask for one: `owlctl explain --dry-run node/NAME` (through the
+  agent), or `OWLCNI_EXPLAIN=1` in the plugin's environment, for example with
+  cnitool (`lab/cnitool.sh` shows it). The call log marks such a call with
+  `"dry_run": true`. A pod "added" this way has no network, so a runtime must
+  never set the variable.
