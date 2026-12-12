@@ -1,0 +1,27 @@
+Pod shop/web-1 on node owlcni-worker
+
+Address
+  10.244.1.2/24, leased from the node's range 10.244.1.0/24 since 2026-12-12T09:30:00Z
+  container 8cad11049a8a7a878740b10bcdd6bb67, interface eth0
+  gateway 10.244.1.1: the address of bridge owl0 on the node
+
+Interfaces
+  in the pod    eth0             16:b0:cc:ae:22:25   up, 10.244.1.2/24, default route via NONE
+  on the node   owl1a2b3c4d5e6   66:20:da:3a:36:cf   up, NOT plugged into a bridge
+  bridge        owl0             0a:58:0a:f4:01:01   the pods' gateway, MTU 1500
+  eth0 and owl1a2b3c4d5e6 are the two ends of one veth pair; namespace /var/run/netns/cni-04e258b9
+
+Routes from owlcni-worker to pods on other nodes
+  10.244.0.0/24   via 10.89.0.2   owlcni-control-plane   MISSING from the kernel
+  10.244.2.0/24   via 10.89.0.3   owlcni-worker2         WRONG: the kernel has via 10.89.0.9
+  10.244.7.0/24   via 10.89.0.7                          STALE: no node has this pod range
+
+Recorded state and live state
+  2 difference(s). Deleting the pod makes OwlCNI build its network again.
+  - host interface owl1a2b3c4d5e6 is plugged into "", the record says owl0
+  - the pod's default route goes via "", the record says 10.244.1.1
+
+How it was built
+  the node's event log has no ADD for this container any more
+
+Could not read event log: open /var/log/owlcni/events.jsonl: permission denied

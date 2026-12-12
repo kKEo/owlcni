@@ -1,0 +1,9 @@
+What ADD would do for a new pod default/dry-run on node owlcni-worker2
+Nothing was changed: each step shows the state now and the state it would leave.
+
+ 1. ipam.allocate   10.244.1.0/24
+    now:   {"capacity":253,"leased":0}
+    then:  {"capacity":253,"ip":"10.244.1.2","leased":1}
+
+ADD would fail (CNI error 100): owlcni has no free pod address left in 10.244.2.0/30 on this node: delete pods you do not need
+  no free address left in the subnet

@@ -1,0 +1,2 @@
+NODE            POD RANGE       NEXT HOP        OF NODE          STATE
+owlcni-worker   10.244.2.0/24   via 10.89.0.3   owlcni-worker2   installed

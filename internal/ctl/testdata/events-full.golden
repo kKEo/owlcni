@@ -1,0 +1,4 @@
+TIME           NODE             TRACE      VERB   POD                                    STEP            OBJECT          RESULT
+09:30:00.004   owlcni-worker2   b67ddeb4   ADD    kube-system/coredns-559f6c778d-qzl9v   ipam.allocate   10.244.1.0/24   ok
+                                                                                           before        {"capacity":253,"leased":0}
+                                                                                           after         {"capacity":253,"ip":"10.244.1.2","leased":1}

@@ -149,6 +149,9 @@ type agentState struct {
 	Attachments []struct {
 		ContainerID string `json:"container_id"`
 		Address     string `json:"address"`
+		Host        struct {
+			Name string `json:"name"`
+		} `json:"host"`
 	} `json:"attachments"`
 	Routes struct {
 		Wanted, Installed []struct {
@@ -313,6 +316,116 @@ func TestAReusedAddressWorksAtOnce(t *testing.T) {
 		}
 		must(t, "-n", namespace, "delete", "pod", "reuse-2", "--wait=true", "--timeout=60s")
 	}
+}
+
+// owlctl runs the owlctl of this tree against the lab.
+func owlctl(args ...string) (string, error) {
+	cmd := exec.Command("go", append([]string{"run", "../../cmd/owlctl", "--context", kubeContext}, args...)...)
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	if err := cmd.Run(); err != nil {
+		return out.String(), fmt.Errorf("owlctl %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(errOut.String()))
+	}
+	return out.String(), nil
+}
+
+func TestOwlctlExplain(t *testing.T) {
+	sharedPods(t)
+	ip := podIP(t, "a1")
+	out, err := owlctl("explain", "pod/a1", "-n", namespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Pod " + namespace + "/a1 on node " + nodeA,
+		ip + "/24, leased from the node's range",
+		"plugged into owl0",
+		"default route via ",
+		"agree: the kernel has what OwlCNI recorded",
+		"ipam.allocate",
+		"iface.pod.announce",
+		"/trace/",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("explain lacks %q:\n%s", want, out)
+		}
+	}
+
+	if !regexp.MustCompile(regexp.QuoteMeta(nodeB) + ` +installed`).MatchString(out) {
+		t.Errorf("explain does not show the route to %s as installed:\n%s", nodeB, out)
+	}
+
+	// Break the pod behind OwlCNI's back: explain must say what differs.
+	// Pull a2's cable out of the bridge, from the node's side.
+	ip2 := podIP(t, "a2")
+	veth := ""
+	for _, a := range stateOf(t, nodeA).Attachments {
+		if strings.HasPrefix(a.Address, ip2+"/") {
+			veth = a.Host.Name
+		}
+	}
+	if veth == "" {
+		t.Fatalf("no attachment record for a2 (%s) on %s", ip2, nodeA)
+	}
+	agent := agentPodOn(t, nodeA)
+	must(t, "-n", system, "exec", agent, "--", "ip", "link", "set", veth, "nomaster")
+	t.Cleanup(func() {
+		_, _ = kubectl("-n", system, "exec", agent, "--", "ip", "link", "set", veth, "master", "owl0")
+	})
+	out, err = owlctl("explain", "pod/a2", "-n", namespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "1 difference(s)") || !strings.Contains(out, "NOT plugged into a bridge") {
+		t.Errorf("explain does not report the unplugged interface:\n%s", out)
+	}
+	must(t, "-n", system, "exec", agent, "--", "ip", "link", "set", veth, "master", "owl0")
+	out, err = owlctl("explain", "pod/a2", "-n", namespace)
+	if err != nil || !strings.Contains(out, "agree: the kernel has what OwlCNI recorded") {
+		t.Errorf("with the interface plugged in again, explain still sees a difference: %v\n%s", err, out)
+	}
+
+	if out, err := owlctl("leases", "--node", nodeA); err != nil || !strings.Contains(out, namespace+"/a1") {
+		t.Errorf("leases: %v\n%s", err, out)
+	}
+	if out, err := owlctl("routes"); err != nil || strings.Contains(out, "MISSING") {
+		t.Errorf("routes: %v\n%s", err, out)
+	}
+	if out, err := owlctl("events", "--pod", namespace+"/a1", "--verb", "add"); err != nil || !strings.Contains(out, "iface.veth.create") {
+		t.Errorf("events: %v\n%s", err, out)
+	}
+}
+
+func TestOwlctlDryRunChangesNothing(t *testing.T) {
+	sharedPods(t)
+	before := stateOf(t, nodeA)
+	out, err := owlctl("explain", "--dry-run", "node/"+nodeA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Nothing was changed", "ipam.allocate", "iface.veth.create", "iface.record.save", "The pod would get "} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the dry run lacks %q:\n%s", want, out)
+		}
+	}
+	after := stateOf(t, nodeA)
+	if len(after.Leases) != len(before.Leases) || len(after.Attachments) != len(before.Attachments) {
+		t.Errorf("the dry run changed the node: %d leases and %d records before, %d and %d after",
+			len(before.Leases), len(before.Attachments), len(after.Leases), len(after.Attachments))
+	}
+	// No interface for the pretend container either.
+	links, err := kubectl("-n", system, "exec", agentPodOn(t, nodeA), "--", "ip", "-o", "link")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(links, "master owl0"); n != len(after.Attachments) {
+		t.Errorf("%d interfaces are plugged into owl0, but the node has %d attachment records", n, len(after.Attachments))
+	}
+}
+
+func agentPodOn(t *testing.T, node string) string {
+	t.Helper()
+	return must(t, "-n", system, "get", "pods", "-l", "app=owlcni-agent", "--field-selector", "spec.nodeName="+node, "-o", "jsonpath={.items[0].metadata.name}")
 }
 
 var traceRE = regexp.MustCompile(`Trace ([0-9a-f]{32})`)

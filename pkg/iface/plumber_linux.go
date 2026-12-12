@@ -148,7 +148,9 @@ func (p *Plumber) Attach(ctx context.Context, req Request) (*Attachment, error) 
 	// way the real steps do.
 	planHost := &LinkState{Name: hostName, Exists: true, MTU: mtu}
 	planPod := &LinkState{Name: req.IfName, Exists: true, MTU: mtu}
-	err = p.Recorder.StepPlanned(ctx, "iface.veth.create", hostName, both(), pair{Host: planHost, Pod: planPod}, func(context.Context) (any, error) {
+	// A copy: planPod goes on changing with the later steps.
+	created := *planPod
+	err = p.Recorder.StepPlanned(ctx, "iface.veth.create", hostName, both(), pair{Host: planHost, Pod: &created}, func(context.Context) (any, error) {
 		// A leftover host end from an attachment that was never cleaned up
 		// would make the creation fail with "file exists". It has no pod any
 		// more (the name check above passed), so remove it.

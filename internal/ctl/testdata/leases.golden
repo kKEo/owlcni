@@ -1,0 +1,5 @@
+NODE             ADDRESS      POD                                    INTERFACE   CONTAINER      SINCE
+owlcni-worker    10.244.1.2   shop/web-1                             eth0        8cad11049a8a   2026-12-12T09:30:00Z
+owlcni-worker    10.244.1.3   shop/web-2                             eth0        c2             2026-12-12T09:31:00Z
+owlcni-worker2   10.244.2.2   kube-system/coredns-559f6c778d-qzl9v   eth0        c3             2026-12-12T09:30:00Z
+owlcni-worker: 10.244.1.3 (shop/web-2) has a lease but no interface record

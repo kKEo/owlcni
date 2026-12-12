@@ -1,0 +1,5 @@
+NODE             POD RANGE       NEXT HOP        OF NODE          STATE
+owlcni-worker    10.244.2.0/24   via 10.89.0.3   owlcni-worker2   installed
+owlcni-worker2   10.244.1.0/24   via 10.89.0.4   owlcni-worker    MISSING from the kernel
+
+1 route(s) are not as they should be. The agent compares them every 30 seconds; if they stay wrong, read `make lab-logs`.

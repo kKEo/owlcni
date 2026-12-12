@@ -1,0 +1,5 @@
+TIME           NODE             TRACE      VERB   POD                                    STEP                OBJECT           RESULT
+09:30:00.001   owlcni-worker    0af76519   ADD    shop/web-1                             ipam.allocate       10.244.1.0/24    ok
+09:30:00.002   owlcni-worker    0af76519   ADD    shop/web-1                             iface.veth.create   owl1a2b3c4d5e6   ok
+09:30:00.004   owlcni-worker2   b67ddeb4   ADD    kube-system/coredns-559f6c778d-qzl9v   ipam.allocate       10.244.1.0/24    ok
+09:30:00.006   owlcni-worker    0af76519   ADD    shop/web-1                             iface.pod.route     eth0             error: step iface.pod.route failed on purpose

@@ -8,6 +8,14 @@ linters:
     - misspell
     - revive
     - unconvert
+  settings:
+    errcheck:
+      # Text printed for a person. When the terminal or the pipe is gone,
+      # there is nobody left to tell, and nothing to undo.
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
 
 formatters:
   enable:

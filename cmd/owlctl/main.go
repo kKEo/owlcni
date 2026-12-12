@@ -1,41 +1,30 @@
-// Command owlctl is the learner's inspection tool. Its main command,
-// "owlctl explain pod/<name>", will print a pod's network story: its IP, the
-// interfaces and routes created for it, and links to the trace that made them.
+// Command owlctl inspects what OwlCNI did on a node and why: explain a pod's
+// network setup from its lease, its interface record, the live kernel state
+// and the trace of the ADD that built it; list leases, routes and events;
+// and show, as a dry run, what ADD would do for a new pod.
 //
-// Milestone 0 ships only "owlctl version". explain arrives in Milestone 5.
+// It talks to the agents through the Kubernetes API server, so a kubeconfig
+// is all it needs. The commands are in internal/ctl.
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"os/signal"
 
 	"github.com/kKEo/owlcni/internal/buildinfo"
+	"github.com/kKEo/owlcni/internal/ctl"
 	"github.com/kKEo/owlcni/pkg/cni"
 )
 
-const usage = `owlctl inspects what OwlCNI did on a node and why.
-
-Usage:
-  owlctl version            print the version and the CNI spec OwlCNI targets
-  owlctl explain pod/NAME   print a pod's network story (Milestone 5)
-`
-
 func main() {
-	if len(os.Args) < 2 {
-		fmt.Print(usage)
-		os.Exit(2)
-	}
-	switch os.Args[1] {
-	case "version", "--version":
+	if len(os.Args) > 1 && (os.Args[1] == "version" || os.Args[1] == "--version") {
 		fmt.Println(buildinfo.String("owlctl"))
 		fmt.Printf("CNI spec %s\n", cni.SpecVersion)
-	case "explain":
-		fmt.Fprintln(os.Stderr, "owlctl explain is not implemented yet (it arrives in Milestone 5)")
-		os.Exit(1)
-	case "help", "-h", "--help":
-		fmt.Print(usage)
-	default:
-		fmt.Fprintf(os.Stderr, "unknown command %q\n\n%s", os.Args[1], usage)
-		os.Exit(2)
+		return
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	os.Exit(ctl.Run(ctx, os.Args[1:], os.Stdout, os.Stderr, ctl.Connect))
 }

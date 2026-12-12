@@ -1,0 +1,29 @@
+Pod shop/web-1 on node owlcni-worker
+
+Address
+  10.244.1.2/24, leased from the node's range 10.244.1.0/24 since 2026-12-12T09:30:00Z
+  container 8cad11049a8a7a878740b10bcdd6bb67, interface eth0
+  gateway 10.244.1.1: the address of bridge owl0 on the node
+
+Interfaces
+  in the pod    eth0             16:b0:cc:ae:22:25   up, 10.244.1.2/24, default route via 10.244.1.1
+  on the node   owl1a2b3c4d5e6   66:20:da:3a:36:cf   up, plugged into owl0
+  bridge        owl0             0a:58:0a:f4:01:01   the pods' gateway, MTU 1500
+  eth0 and owl1a2b3c4d5e6 are the two ends of one veth pair; namespace /var/run/netns/cni-04e258b9
+
+Routes from owlcni-worker to pods on other nodes
+  10.244.0.0/24   via 10.89.0.2   owlcni-control-plane   installed
+  10.244.2.0/24   via 10.89.0.3   owlcni-worker2         installed
+
+Recorded state and live state
+  agree: the kernel has what OwlCNI recorded
+
+How it was built
+   1.   ipam.allocate       10.244.1.0/24    0.41 ms   ok
+   2.   iface.veth.create   owl1a2b3c4d5e6   3.20 ms   ok
+   3.   iface.pod.route     eth0             0.30 ms   ok
+
+Trace 0af7651916cd43dd8448eb211c80319c
+  http://localhost:16686/trace/0af7651916cd43dd8448eb211c80319c
+  (needs `make lab-observe` and, in another terminal,
+   kubectl -n owlcni-system port-forward deploy/jaeger 16686)

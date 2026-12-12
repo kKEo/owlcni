@@ -1,0 +1,16 @@
+What ADD would do for a new pod default/dry-run on node owlcni-worker
+Nothing was changed: each step shows the state now and the state it would leave.
+
+ 1. ipam.allocate   10.244.1.0/24
+    now:   {"capacity":253,"leased":0}
+    then:  {"capacity":253,"ip":"10.244.1.2","leased":1}
+
+ 2. iface.veth.create   owl1a2b3c4d5e6
+    now:   {"exists":false,"name":"owl1a2b3c4d5e6"}
+    then:  {"exists":true,"mtu":1500,"name":"owl1a2b3c4d5e6"}
+
+ 3. iface.pod.route   eth0
+    now:   nothing
+    then:  {"exists":true,"name":"eth0","routes":["default via 10.244.1.1"],"up":true}
+
+The pod would get 10.244.1.2/24 with the gateway 10.244.1.1.
