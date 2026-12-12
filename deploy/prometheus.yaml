@@ -1,0 +1,104 @@
+# Prometheus for the lab: it scrapes /metrics of the OwlCNI agent on every
+# node and keeps the numbers in memory-backed storage (gone with the pod).
+#
+# Unlike Jaeger it is an ordinary pod on the pod network, so it only works
+# once OwlCNI does; reaching the agents on the other nodes is itself a test of
+# pod-to-node traffic. Open its UI with:
+#   kubectl --context kind-owlcni -n owlcni-system port-forward deploy/prometheus 9090
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: prometheus
+  namespace: owlcni-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: owlcni-prometheus
+rules:
+  # To find the nodes, and so the agents: one per node, on port 9477.
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: owlcni-prometheus
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: owlcni-prometheus
+subjects:
+  - kind: ServiceAccount
+    name: prometheus
+    namespace: owlcni-system
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus
+  namespace: owlcni-system
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 5s
+    scrape_configs:
+      - job_name: owlcni-agent
+        kubernetes_sd_configs:
+          - role: node
+        relabel_configs:
+          # The agent uses the node's network: scrape <node IP>:9477.
+          - source_labels: [__meta_kubernetes_node_address_InternalIP]
+            target_label: __address__
+            replacement: $1:9477
+          - source_labels: [__meta_kubernetes_node_name]
+            target_label: node
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+  namespace: owlcni-system
+  labels:
+    app: prometheus
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: prometheus
+  template:
+    metadata:
+      labels:
+        app: prometheus
+    spec:
+      serviceAccountName: prometheus
+      containers:
+        - name: prometheus
+          image: docker.io/prom/prometheus:v3.5.0
+          args:
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.tsdb.path=/prometheus
+            - --storage.tsdb.retention.time=6h
+          ports:
+            - name: ui
+              containerPort: 9090
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: ui
+            periodSeconds: 2
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          volumeMounts:
+            - {name: config, mountPath: /etc/prometheus}
+            - {name: data, mountPath: /prometheus}
+      volumes:
+        - name: config
+          configMap: {name: prometheus}
+        - name: data
+          emptyDir: {}

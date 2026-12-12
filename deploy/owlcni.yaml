@@ -1,0 +1,142 @@
+# OwlCNI: the agent on every node.
+#
+# The agent is the whole installation. On each node it copies the plugin
+# binary into /opt/cni/bin, writes /etc/cni/net.d/10-owlcni.conflist, answers
+# the plugin's calls on /run/owlcni/agent.sock and keeps the routes to the
+# other nodes.
+#
+# Settings come from the optional ConfigMap "owlcni-config" (see the env
+# entries below); `make lab-install` creates it for the lab.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: owlcni-system
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: owlcni-agent
+  namespace: owlcni-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: owlcni-agent
+rules:
+  # Nodes: each agent reads its own pod range and watches all nodes to keep
+  # one route per other node.
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+  # Events: the agent reports on the Pod what happened to its network.
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: owlcni-agent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: owlcni-agent
+subjects:
+  - kind: ServiceAccount
+    name: owlcni-agent
+    namespace: owlcni-system
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: owlcni-agent
+  namespace: owlcni-system
+  labels:
+    app: owlcni-agent
+spec:
+  selector:
+    matchLabels:
+      app: owlcni-agent
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 100% # a lab: restart all agents at once
+  template:
+    metadata:
+      labels:
+        app: owlcni-agent
+    spec:
+      serviceAccountName: owlcni-agent
+      # The agent builds the pod network, so it cannot use it: it lives in
+      # the node's own network namespace. That is also where the bridge, the
+      # veth pairs and the routes belong.
+      hostNetwork: true
+      # Run on every node, also on those that are NotReady because they have
+      # no network yet (the agent is what makes them Ready) and on the
+      # control plane.
+      tolerations:
+        - operator: Exists
+      priorityClassName: system-node-critical
+      terminationGracePeriodSeconds: 15
+      containers:
+        - name: agent
+          image: localhost/owlcni-agent:dev
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            # Creating interfaces, entering pods' network namespaces, writing
+            # /proc/sys and nftables rules all need root with full rights.
+            privileged: true
+          env:
+            - name: OWLCNI_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            # The pod range of the whole cluster (kind: networking.podSubnet).
+            - name: OWLCNI_CLUSTER_CIDR
+              valueFrom:
+                configMapKeyRef: {name: owlcni-config, key: clusterCIDR, optional: true}
+            # Where traces go, e.g. http://172.18.0.2:4318. Empty: no export.
+            - name: OWLCNI_OTLP_ENDPOINT
+              valueFrom:
+                configMapKeyRef: {name: owlcni-config, key: otlpEndpoint, optional: true}
+            # Lab switch: the step with this name fails on purpose.
+            - name: OWLCNI_FAIL_STEP
+              valueFrom:
+                configMapKeyRef: {name: owlcni-config, key: failStep, optional: true}
+          ports:
+            - name: http
+              containerPort: 9477 # /metrics, /healthz, /state
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 2
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - {name: cni-bin, mountPath: /opt/cni/bin}
+            - {name: cni-conf, mountPath: /etc/cni/net.d}
+            - {name: data, mountPath: /var/lib/owlcni}
+            - {name: log, mountPath: /var/log/owlcni}
+            - {name: run, mountPath: /run/owlcni}
+            # The pods' network namespaces. The runtime creates each one
+            # after the agent has started, so new mounts on the node must
+            # show up inside the container: HostToContainer.
+            - {name: netns, mountPath: /run/netns, mountPropagation: HostToContainer}
+      volumes:
+        - name: cni-bin
+          hostPath: {path: /opt/cni/bin, type: DirectoryOrCreate}
+        - name: cni-conf
+          hostPath: {path: /etc/cni/net.d, type: DirectoryOrCreate}
+        - name: data
+          hostPath: {path: /var/lib/owlcni, type: DirectoryOrCreate}
+        - name: log
+          hostPath: {path: /var/log/owlcni, type: DirectoryOrCreate}
+        - name: run
+          hostPath: {path: /run/owlcni, type: DirectoryOrCreate}
+        - name: netns
+          hostPath: {path: /run/netns, type: DirectoryOrCreate}

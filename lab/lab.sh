@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Manage the OwlCNI kind lab: up | down | reset | status | install | uninstall | observe | calls | events | state | exec.
+# Manage the OwlCNI kind lab: up | down | reset | status | install | image |
+# uninstall | observe | logs | calls | events | state | exec.
 set -euo pipefail
 
 CLUSTER="${OWLCNI_CLUSTER:-owlcni}"
 CONFIG="$(cd "$(dirname "$0")" && pwd)/kind-config.yaml"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-CONFLIST="${ROOT}/lab/10-owlcni.conflist"
+CONFLIST="10-owlcni.conflist"
+IMAGE="${OWLCNI_IMAGE:-localhost/owlcni-agent:dev}"
 CTX="kind-${CLUSTER}"
 # The container tool that runs the kind nodes: podman, or docker with CONTAINER_TOOL=docker.
 CT="${CONTAINER_TOOL:-podman}"
@@ -75,45 +77,100 @@ nodes() {
   echo "${list}"
 }
 
-# Copy the plugin binary and its config onto every node. This is what the
-# agent's DaemonSet will do from Milestone 4; until then the lab does it by hand.
-# Each node gets its own pod address range: the POD_CIDR placeholder in the
-# conflist becomes the PodCIDR that Kubernetes assigned to that node.
-# OTLP_ENDPOINT becomes the address of the lab's Jaeger when 'make lab-observe'
-# has started one, and FAIL_STEP the step named in OWLCNI_FAIL_STEP; both are
-# empty otherwise, which means "no trace export" and "no fault".
-install() {
-  need "${CT}"; need kind; need go; need kubectl
-  local first arch goarch bin node cidr otlp fail
-  otlp="$(otlp_endpoint)"
-  fail="${OWLCNI_FAIL_STEP:-}"
-  if [[ -n "${otlp}" ]]; then echo "lab: traces go to ${otlp}"; else echo "lab: no Jaeger in the lab, traces are not exported (see 'make lab-observe')"; fi
-  if [[ -n "${fail}" ]]; then echo "lab: FAULT SWITCH ON: step '${fail}' will fail on every node. Run 'make lab-install' without FAIL_STEP to switch it off."; fi
-  first="$(nodes | head -1)"
-  arch="$(${CT} exec "${first}" uname -m)"
+# The architecture the lab's nodes run on, as Go names it.
+node_goarch() {
+  local arch
+  arch="$("${CT}" exec "$(nodes | head -1)" uname -m)"
   case "${arch}" in
-    aarch64|arm64) goarch=arm64 ;;
-    x86_64) goarch=amd64 ;;
+    aarch64|arm64) echo arm64 ;;
+    x86_64) echo amd64 ;;
     *) echo "lab: node architecture '${arch}' is not supported; use an arm64 or amd64 container host" >&2; exit 1 ;;
   esac
-  bin="${ROOT}/bin/linux-${goarch}/owlcni"
-  echo "lab: building owlcni for linux/${goarch}"
-  (cd "${ROOT}" && CGO_ENABLED=0 GOOS=linux GOARCH="${goarch}" go build \
-    -ldflags "-X github.com/kKEo/owlcni/internal/buildinfo.Version=${VERSION:-dev}" \
-    -o "${bin}" ./cmd/owlcni)
-  for node in $(nodes); do
-    cidr="$(kubectl --context "${CTX}" get node "${node}" -o jsonpath='{.spec.podCIDR}')"
-    if [[ -z "${cidr}" ]]; then
-      echo "lab: node ${node} has no PodCIDR yet. Wait a few seconds and run 'make lab-install' again;" >&2
-      echo "lab: 'make lab-status' shows the POD_CIDR column." >&2
-      exit 1
-    fi
-    echo "lab: installing on ${node}: /opt/cni/bin/owlcni, /etc/cni/net.d/$(basename "${CONFLIST}") (subnet ${cidr})"
-    ${CT} cp "${bin}" "${node}:/opt/cni/bin/owlcni"
-    sed -e "s|POD_CIDR|${cidr}|" -e "s|OTLP_ENDPOINT|${otlp}|" -e "s|FAIL_STEP|${fail}|" "${CONFLIST}" \
-      | ${CT} exec -i "${node}" sh -c "cat > /etc/cni/net.d/$(basename "${CONFLIST}")"
+}
+
+# Build the agent's image for the lab's nodes: cross-build the two binaries
+# with the Go on this machine, then put them into the image (see Dockerfile).
+image() {
+  need "${CT}"; need go
+  local goarch c
+  goarch="$(node_goarch)"
+  for c in owlcni owlcni-agent; do
+    echo "lab: building ${c} for linux/${goarch}"
+    (cd "${ROOT}" && CGO_ENABLED=0 GOOS=linux GOARCH="${goarch}" go build \
+      -ldflags "-s -w -X github.com/kKEo/owlcni/internal/buildinfo.Version=${VERSION:-dev}" \
+      -o "bin/linux-${goarch}/${c}" "./cmd/${c}")
   done
-  echo "lab: done. The runtime picks the config up within a few seconds; see 'make lab-status'."
+  echo "lab: building image ${IMAGE}"
+  if ! "${CT}" build --quiet --platform "linux/${goarch}" -t "${IMAGE}" -f "${ROOT}/Dockerfile" "${ROOT}" >/dev/null; then
+    echo "lab: the image build failed. Run it by hand to see why:" >&2
+    echo "lab:   ${CT} build --platform linux/${goarch} -t ${IMAGE} ${ROOT}" >&2
+    echo "lab: the first build downloads alpine and nftables, so it needs internet access." >&2
+    exit 1
+  fi
+}
+
+# Copy the image onto every node. The nodes cannot pull it: it exists only on
+# this machine. An archive is the way that works with podman and with Docker.
+load() {
+  need kind
+  local dir
+  dir="$(mktemp -d)"
+  "${CT}" save -o "${dir}/owlcni-agent.tar" "${IMAGE}"
+  echo "lab: loading the image onto the nodes"
+  kind load image-archive "${dir}/owlcni-agent.tar" --name "${CLUSTER}" >/dev/null
+  rm -rf "${dir}"
+}
+
+# The cluster's pod range, as the controller manager was started with it.
+cluster_cidr() {
+  local cidr
+  cidr="$(kubectl --context "${CTX}" -n kube-system get pods -l component=kube-controller-manager \
+    -o jsonpath='{.items[0].spec.containers[0].command}' 2>/dev/null | tr ',' '\n' | tr -d '"[]' | sed -n 's/^--cluster-cidr=//p')"
+  echo "${cidr:-10.244.0.0/16}"
+}
+
+# Write the agent's settings and (re)start the agent on every node.
+# The trace endpoint is the lab's Jaeger when 'make lab-observe' has started
+# one; OWLCNI_FAIL_STEP names a step that fails on purpose.
+configure() {
+  need kubectl
+  local otlp fail cidr
+  otlp="$(otlp_endpoint)"
+  fail="${OWLCNI_FAIL_STEP:-}"
+  cidr="$(cluster_cidr)"
+  if [[ -n "${otlp}" ]]; then echo "lab: traces go to ${otlp}"; else echo "lab: no Jaeger in the lab, traces are not exported (see 'make lab-observe')"; fi
+  if [[ -n "${fail}" ]]; then echo "lab: FAULT SWITCH ON: step '${fail}' will fail on every node. Run 'make lab-install' without FAIL_STEP to switch it off."; fi
+
+  kubectl --context "${CTX}" create namespace owlcni-system --dry-run=client -o yaml | kubectl --context "${CTX}" apply -f - >/dev/null
+  kubectl --context "${CTX}" -n owlcni-system create configmap owlcni-config \
+    --from-literal=clusterCIDR="${cidr}" --from-literal=otlpEndpoint="${otlp}" --from-literal=failStep="${fail}" \
+    --dry-run=client -o yaml | kubectl --context "${CTX}" apply -f - >/dev/null
+  kubectl --context "${CTX}" apply -f "${ROOT}/deploy/owlcni.yaml" >/dev/null
+  # The image tag and the ConfigMap's name stay the same, so Kubernetes sees
+  # no change by itself: restart the agents to pick both up.
+  kubectl --context "${CTX}" -n owlcni-system rollout restart daemonset/owlcni-agent >/dev/null
+  echo "lab: waiting for the agent on every node"
+  if ! kubectl --context "${CTX}" -n owlcni-system rollout status daemonset/owlcni-agent --timeout=120s >/dev/null; then
+    echo "lab: the agent did not start on every node. Its log says why:" >&2
+    echo "lab:   kubectl --context ${CTX} -n owlcni-system get pods -o wide" >&2
+    echo "lab:   kubectl --context ${CTX} -n owlcni-system logs -l app=owlcni-agent --prefix --tail=20" >&2
+    exit 1
+  fi
+  if ! kubectl --context "${CTX}" wait --for=condition=Ready nodes --all --timeout=90s >/dev/null; then
+    echo "lab: the agents run but a node is still NotReady. 'make lab-status' shows the kubelet's reason." >&2
+    exit 1
+  fi
+  echo "lab: done. Every node is Ready; see 'make lab-status'."
+}
+
+# Install OwlCNI: build the agent's image, load it onto the nodes and start
+# the agent everywhere. The agent does the rest on its node: it copies the
+# plugin into /opt/cni/bin and writes /etc/cni/net.d/10-owlcni.conflist.
+install() {
+  need "${CT}"; need kind; need go; need kubectl
+  image
+  load
+  configure
 }
 
 # The OTLP/HTTP address of the lab's Jaeger, or nothing when it is not deployed.
@@ -126,30 +183,50 @@ otlp_endpoint() {
   [[ -n "${ip}" ]] && echo "http://${ip}:4318"
 }
 
-# Start Jaeger in the lab and point the plugin on every node at it.
+# Start Jaeger and Prometheus in the lab and point the agents at Jaeger.
 observe() {
   need kubectl
-  kubectl --context "${CTX}" apply -f "${ROOT}/deploy/jaeger.yaml"
-  echo "lab: waiting for Jaeger (the first start downloads its image)"
-  if ! kubectl --context "${CTX}" -n owlcni-system rollout status deployment/jaeger --timeout=180s; then
-    echo "lab: Jaeger did not start. Look at 'kubectl --context ${CTX} -n owlcni-system describe pod -l app=jaeger':" >&2
-    echo "lab: the usual causes are a node without internet access for the image, or a control-plane node that is NotReady (run 'make lab-install')." >&2
-    exit 1
+  local d
+  # Both need nodes that are Ready, so OwlCNI comes first.
+  if ! kubectl --context "${CTX}" -n owlcni-system get daemonset owlcni-agent >/dev/null 2>&1; then
+    install
   fi
-  install
+  kubectl --context "${CTX}" apply -f "${ROOT}/deploy/jaeger.yaml" -f "${ROOT}/deploy/prometheus.yaml" >/dev/null
+  echo "lab: waiting for Jaeger and Prometheus (the first start downloads their images)"
+  for d in jaeger prometheus; do
+    if ! kubectl --context "${CTX}" -n owlcni-system rollout status "deployment/${d}" --timeout=240s >/dev/null; then
+      echo "lab: ${d} did not start. Look at 'kubectl --context ${CTX} -n owlcni-system describe pod -l app=${d}':" >&2
+      echo "lab: the usual causes are a node without internet access for the image, or a node that is NotReady ('make lab-status')." >&2
+      exit 1
+    fi
+  done
+  configure
   echo
-  echo "lab: Jaeger is running. To open its UI, keep this command running in another terminal:"
-  echo "  kubectl --context ${CTX} -n owlcni-system port-forward deploy/jaeger 16686"
-  echo "lab: then open http://localhost:16686 and pick the service 'owlcni'."
+  echo "lab: Jaeger and Prometheus are running. To open them, keep these running in other terminals:"
+  echo "  kubectl --context ${CTX} -n owlcni-system port-forward deploy/jaeger 16686      # http://localhost:16686, service 'owlcni'"
+  echo "  kubectl --context ${CTX} -n owlcni-system port-forward deploy/prometheus 9090   # http://localhost:9090, try owlcni_cni_calls_total"
 }
 
 uninstall() {
-  need "${CT}"; need kind
+  need "${CT}"; need kind; need kubectl
   local node
+  kubectl --context "${CTX}" -n owlcni-system delete daemonset/owlcni-agent configmap/owlcni-config serviceaccount/owlcni-agent --ignore-not-found
+  kubectl --context "${CTX}" delete clusterrolebinding/owlcni-agent clusterrole/owlcni-agent --ignore-not-found
   for node in $(nodes); do
-    echo "lab: removing OwlCNI from ${node}"
-    ${CT} exec "${node}" rm -f /opt/cni/bin/owlcni "/etc/cni/net.d/$(basename "${CONFLIST}")"
+    echo "lab: removing OwlCNI's plugin and config from ${node}"
+    "${CT}" exec "${node}" rm -f /opt/cni/bin/owlcni "/etc/cni/net.d/${CONFLIST}" /run/owlcni/agent.sock
   done
+}
+
+# Print what the agent on every node (or on the one named in $1) logged.
+logs() {
+  need kubectl
+  if [[ -n "${1:-}" ]]; then
+    kubectl --context "${CTX}" -n owlcni-system logs -l app=owlcni-agent --prefix --tail=200 --field-selector "spec.nodeName=${1}" 2>/dev/null \
+      || kubectl --context "${CTX}" -n owlcni-system logs "$(kubectl --context "${CTX}" -n owlcni-system get pods -l app=owlcni-agent --field-selector "spec.nodeName=${1}" -o name | head -1)" --tail=200
+  else
+    kubectl --context "${CTX}" -n owlcni-system logs -l app=owlcni-agent --prefix --tail=50
+  fi
 }
 
 # Print the call log of every node (or of the one named in $1).
@@ -198,6 +275,8 @@ state() {
     ${CT} exec "${node}" sh -c 'ls /var/lib/owlcni/ifaces/ 2>/dev/null'
     echo "-- bridge owl0 and its ports"
     ${CT} exec "${node}" sh -c 'ip -br addr show owl0 2>/dev/null; ip -br link show master owl0 2>/dev/null' || true
+    echo "-- routes to other nodes (ip route show proto 158)"
+    ${CT} exec "${node}" ip route show proto 158 || true
   done
 }
 
@@ -216,10 +295,12 @@ case "${1:-}" in
   reset) down; up ;;
   status) status ;;
   install) install ;;
+  image) image ;;
+  logs) logs "${2:-}" ;;
   uninstall) uninstall ;;
   observe) observe ;;
   calls) calls "${2:-}" ;;
   events) events "${2:-}" ;;
   state) state "${2:-}" ;;
-  *) echo "usage: $0 up|down|reset|status|install|uninstall|observe|calls [node]|events [node]|state [node]|exec <node> <command...>" >&2; exit 2 ;;
+  *) echo "usage: $0 up|down|reset|status|install|image|uninstall|observe|logs [node]|calls [node]|events [node]|state [node]|exec <node> <command...>" >&2; exit 2 ;;
 esac

@@ -5,7 +5,7 @@ LDFLAGS := -X github.com/kKEo/owlcni/internal/buildinfo.Version=$(VERSION)
 BIN     := bin
 CMDS    := owlcni owlcni-agent owlctl
 
-.PHONY: help build test test-netns lint fmt tidy clean lab lab-status lab-reset lab-down lab-install lab-uninstall lab-calls lab-state lab-observe lab-events test-cnitool
+.PHONY: help build test test-netns lint fmt tidy clean lab lab-status lab-reset lab-down lab-install lab-uninstall lab-calls lab-state lab-observe lab-events lab-logs image test-cnitool test-e2e
 
 help: ## Show this help
 	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
@@ -54,9 +54,12 @@ test-cnitool: ## Drive the plugin with cnitool, the reference CNI runtime, in a 
 		-v owlcni-gomod:/go/pkg/mod -v owlcni-gocache:/root/.cache/go-build \
 		$(GO_IMAGE) ./lab/cnitool.sh
 
+test-e2e: ## Test OwlCNI on the lab: pods across nodes, Services, cleanup, traces (needs `make lab lab-install`)
+	go test -tags e2e -count=1 -timeout 20m $(E2E_FLAGS) ./test/e2e/...
+
 lint: ## Run golangci-lint for this machine and for Linux, where the netlink code lives
 	golangci-lint run ./...
-	GOOS=linux golangci-lint run --build-tags netns ./...
+	GOOS=linux golangci-lint run --build-tags netns,e2e ./...
 
 fmt: ## Format the code
 	gofmt -w .
@@ -79,16 +82,22 @@ lab-reset: ## Delete and recreate the lab
 lab-down: ## Delete the lab
 	./lab/lab.sh down
 
-lab-install: ## Build owlcni for the lab nodes and copy it and its config onto them (FAIL_STEP=name breaks one step)
+image: ## Build the agent's container image for the lab's nodes
+	VERSION=$(VERSION) ./lab/lab.sh image
+
+lab-install: ## Build the agent's image, load it onto the lab nodes and start the agent everywhere (FAIL_STEP=name breaks one step)
 	VERSION=$(VERSION) OWLCNI_FAIL_STEP=$(FAIL_STEP) ./lab/lab.sh install
 
-lab-observe: ## Start Jaeger in the lab and send the plugin's traces to it
+lab-observe: ## Start Jaeger and Prometheus in the lab and send the agents' traces to Jaeger
 	VERSION=$(VERSION) OWLCNI_FAIL_STEP=$(FAIL_STEP) ./lab/lab.sh observe
 
 lab-events: ## Print every node's event log, one line per step (NODE=name for one node)
 	./lab/lab.sh events $(NODE)
 
-lab-uninstall: ## Remove owlcni and its config from the lab nodes
+lab-logs: ## Print the agents' logs (NODE=name for one node)
+	./lab/lab.sh logs $(NODE)
+
+lab-uninstall: ## Remove the agent, the plugin and its config from the lab
 	./lab/lab.sh uninstall
 
 lab-calls: ## Print every node's log of CNI calls (NODE=name for one node)

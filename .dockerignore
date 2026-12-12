@@ -1,0 +1,4 @@
+# Only the cross-built binaries go into the image.
+*
+!bin/linux-*/owlcni
+!bin/linux-*/owlcni-agent
