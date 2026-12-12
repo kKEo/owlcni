@@ -34,6 +34,9 @@ type CallRecord struct {
 	// TraceID is the OpenTelemetry trace of the call, for ADD, DEL and CHECK.
 	// The same ID is on the call's lines in the event log and in Jaeger.
 	TraceID string `json:"trace_id,omitempty"`
+	// DryRun is true for a call made with OWLCNI_EXPLAIN=1: it reported
+	// what it would do and changed nothing.
+	DryRun bool `json:"dry_run,omitempty"`
 }
 
 // cniEnv returns the CNI_* variables of this process.
@@ -113,6 +116,7 @@ func logCall(verb string, stdin, stdout []byte, exitCode int, start time.Time) {
 		DurationMS: float64(time.Since(start).Microseconds()) / 1000,
 		PID:        os.Getpid(),
 		TraceID:    lastTraceID,
+		DryRun:     lastDryRun,
 	}
 	if err := appendCall(path, rec); err != nil {
 		fmt.Fprintf(os.Stderr,

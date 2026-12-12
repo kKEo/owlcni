@@ -46,8 +46,15 @@ func New(dir string) *Plumber { return &Plumber{Records: Records{Dir: dir}} }
 //	ip addr replace 10.244.1.1/24 dev owl0
 //	ip link set owl0 up
 func (p *Plumber) EnsureBridge(ctx context.Context, name string, gateway *net.IPNet, mtu int) (Link, error) {
-	var out Link
-	err := p.Recorder.Step(ctx, "iface.bridge.ensure", name, describe(name), func(context.Context) (any, error) {
+	// What the bridge will be, for a dry run: the same bridge when it
+	// exists, a new one with the derived MAC otherwise.
+	now := describe(name)
+	planned := &LinkState{Name: name, Exists: true, Up: true, MAC: now.MAC, MTU: now.MTU, Addresses: []string{gateway.String()}}
+	if !now.Exists {
+		planned.MAC, planned.MTU = BridgeMAC(gateway.IP).String(), mtu
+	}
+	out := Link{Name: name, MAC: planned.MAC}
+	err := p.Recorder.StepPlanned(ctx, "iface.bridge.ensure", name, now, planned, func(context.Context) (any, error) {
 		link, err := netlink.LinkByName(name)
 		if isNotFound(err) {
 			attrs := netlink.NewLinkAttrs()
@@ -104,12 +111,23 @@ func (p *Plumber) Attach(ctx context.Context, req Request) (*Attachment, error) 
 		return nil, err
 	}
 
-	podNS, err := ns.GetNS(req.Netns)
-	if err != nil {
-		return nil, fmt.Errorf("open the pod's network namespace %s: %w", req.Netns, err)
+	// A dry run may come without a pod: "what would happen for a new pod on
+	// this node". Then there is no namespace to look into.
+	explain := observe.Explaining(ctx)
+	var podNS ns.NetNS
+	if !explain || req.Netns != "" {
+		podNS, err = ns.GetNS(req.Netns)
+		if err != nil {
+			return nil, fmt.Errorf("open the pod's network namespace %s: %w", req.Netns, err)
+		}
+		defer func() { _ = podNS.Close() }()
 	}
-	defer func() { _ = podNS.Close() }()
-	pod := func() *LinkState { return describeIn(podNS, req.IfName) }
+	pod := func() *LinkState {
+		if podNS == nil {
+			return &LinkState{Name: req.IfName}
+		}
+		return describeIn(podNS, req.IfName)
+	}
 
 	// The spec: ADD must fail when the interface name is taken in the pod.
 	// This only reads, so it is not a step.
@@ -126,7 +144,11 @@ func (p *Plumber) Attach(ctx context.Context, req Request) (*Attachment, error) 
 
 	// A veth pair is a virtual cable: one end stays on the node, the other
 	// is created directly inside the pod's namespace under its final name.
-	err = p.Recorder.Step(ctx, "iface.veth.create", hostName, both(), func(context.Context) (any, error) {
+	// The states a dry run shows as "after". They build on each other, the
+	// way the real steps do.
+	planHost := &LinkState{Name: hostName, Exists: true, MTU: mtu}
+	planPod := &LinkState{Name: req.IfName, Exists: true, MTU: mtu}
+	err = p.Recorder.StepPlanned(ctx, "iface.veth.create", hostName, both(), pair{Host: planHost, Pod: planPod}, func(context.Context) (any, error) {
 		// A leftover host end from an attachment that was never cleaned up
 		// would make the creation fail with "file exists". It has no pod any
 		// more (the name check above passed), so remove it.
@@ -157,7 +179,8 @@ func (p *Plumber) Attach(ctx context.Context, req Request) (*Attachment, error) 
 	}
 
 	var hostMAC string
-	err = p.Recorder.Step(ctx, "iface.veth.plug", hostName, describe(hostName), func(context.Context) (any, error) {
+	planHost = &LinkState{Name: hostName, Exists: true, Up: true, MTU: mtu, Master: req.Bridge}
+	err = p.Recorder.StepPlanned(ctx, "iface.veth.plug", hostName, describe(hostName), planHost, func(context.Context) (any, error) {
 		host, err := netlink.LinkByName(hostName)
 		if err != nil {
 			return describe(hostName), fmt.Errorf("look up the new host interface %s: %w", hostName, err)
@@ -181,8 +204,8 @@ func (p *Plumber) Attach(ctx context.Context, req Request) (*Attachment, error) 
 
 	// inPod runs one netlink change on the pod's interface, inside the pod's
 	// namespace, as a step.
-	inPod := func(step string, change func(link netlink.Link) error) error {
-		return p.Recorder.Step(ctx, step, req.IfName, pod(), func(context.Context) (any, error) {
+	inPod := func(step string, planned LinkState, change func(link netlink.Link) error) error {
+		return p.Recorder.StepPlanned(ctx, step, req.IfName, pod(), &planned, func(context.Context) (any, error) {
 			err := podNS.Do(func(ns.NetNS) error {
 				link, err := netlink.LinkByName(req.IfName)
 				if err != nil {
@@ -193,7 +216,8 @@ func (p *Plumber) Attach(ctx context.Context, req Request) (*Attachment, error) 
 			return pod(), err
 		})
 	}
-	err = inPod("iface.pod.address", func(link netlink.Link) error {
+	planPod.Addresses = []string{req.Address.String()}
+	err = inPod("iface.pod.address", *planPod, func(link netlink.Link) error {
 		if err := netlink.AddrAdd(link, &netlink.Addr{IPNet: req.Address}); err != nil {
 			return fmt.Errorf("give %s the address %s: %w", req.IfName, req.Address, err)
 		}
@@ -202,7 +226,8 @@ func (p *Plumber) Attach(ctx context.Context, req Request) (*Attachment, error) 
 	if err != nil {
 		return fail(err)
 	}
-	err = inPod("iface.pod.up", func(link netlink.Link) error {
+	planPod.Up = true
+	err = inPod("iface.pod.up", *planPod, func(link netlink.Link) error {
 		if err := netlink.LinkSetUp(link); err != nil {
 			return fmt.Errorf("set %s up in the pod: %w", req.IfName, err)
 		}
@@ -213,7 +238,8 @@ func (p *Plumber) Attach(ctx context.Context, req Request) (*Attachment, error) 
 	}
 	// The default route can only be added once the interface is up and has
 	// an address that makes the gateway reachable.
-	err = inPod("iface.pod.route", func(link netlink.Link) error {
+	planPod.Routes = []string{"default via " + req.Gateway.String()}
+	err = inPod("iface.pod.route", *planPod, func(link netlink.Link) error {
 		route := &netlink.Route{
 			LinkIndex: link.Attrs().Index,
 			Dst:       &net.IPNet{IP: net.IPv4zero, Mask: net.CIDRMask(0, 32)},
@@ -238,7 +264,8 @@ func (p *Plumber) Attach(ctx context.Context, req Request) (*Attachment, error) 
 	// (arp_notify), but that moment is too early here: the bridge starts
 	// forwarding on the port only after it has noticed that the link is up,
 	// and drops the announcement. So wait for the port, then send.
-	err = p.Recorder.Step(ctx, "iface.pod.announce", req.IfName, nil, func(context.Context) (any, error) {
+	planAnnounce := map[string]string{"address": req.Address.IP.String()}
+	err = p.Recorder.StepPlanned(ctx, "iface.pod.announce", req.IfName, nil, planAnnounce, func(context.Context) (any, error) {
 		waitForCarrier(hostName, time.Second)
 		err := podNS.Do(func(ns.NetNS) error {
 			link, err := netlink.LinkByName(req.IfName)
@@ -268,7 +295,7 @@ func (p *Plumber) Attach(ctx context.Context, req Request) (*Attachment, error) 
 		MTU:         mtu,
 		Time:        time.Now().UTC(),
 	}
-	err = p.Recorder.Step(ctx, "iface.record.save", p.Records.path(req.ContainerID, req.IfName), nil, func(context.Context) (any, error) {
+	err = p.Recorder.StepPlanned(ctx, "iface.record.save", p.Records.path(req.ContainerID, req.IfName), nil, att, func(context.Context) (any, error) {
 		return att, p.Records.Save(att)
 	})
 	if err != nil {

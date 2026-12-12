@@ -35,7 +35,7 @@ const (
 func Run(about string) int {
 	start := time.Now()
 	verb := os.Getenv("CNI_COMMAND")
-	lastTraceID = ""
+	lastTraceID, lastDryRun = "", false
 	if verb == "" {
 		// Somebody ran the binary by hand. Do not wait for a config on stdin:
 		// say what this program is and how it is meant to be called.
@@ -107,6 +107,15 @@ var lastTraceID string
 // set it; tests and scripts that drive the plugin can.
 const TraceparentEnv = "TRACEPARENT"
 
+// ExplainEnv names the environment variable that turns a call into a dry
+// run: OWLCNI_EXPLAIN=1 makes every step report what it would change and
+// change nothing. It is for running the plugin by hand or with cnitool; a
+// runtime does not set it, and a pod "added" this way has no network.
+const ExplainEnv = "OWLCNI_EXPLAIN"
+
+// lastDryRun says that the call this process handled was a dry run.
+var lastDryRun bool
+
 // dispatch hands one call to whoever does the work: the agent on this node
 // when the config names its socket, this process otherwise.
 func dispatch(verb string, args *skel.CmdArgs) error {
@@ -123,7 +132,9 @@ func dispatch(verb string, args *skel.CmdArgs) error {
 		Path:        args.Path,
 		Stdin:       string(args.StdinData),
 		Traceparent: os.Getenv(TraceparentEnv),
+		Explain:     explainRequested(),
 	}
+	lastDryRun = req.Explain
 
 	var resp agent.Response
 	if conf.AgentSocket == "" {
@@ -141,6 +152,14 @@ func dispatch(verb string, args *skel.CmdArgs) error {
 	}
 	_, err := os.Stdout.WriteString(resp.Stdout)
 	return err
+}
+
+func explainRequested() bool {
+	switch os.Getenv(ExplainEnv) {
+	case "", "0", "false", "no":
+		return false
+	}
+	return true
 }
 
 // agentError is the CNI error for a call the agent did not answer.

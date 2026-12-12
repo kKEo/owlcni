@@ -164,6 +164,9 @@ func (h *Handler) traced(ctx context.Context, req agent.Request, fn func(context
 	n.alloc.Recorder = rec
 	n.plumber = newPlumber(n.conf.IfaceDir(), rec)
 
+	if req.Explain {
+		ctx = observe.WithExplain(ctx)
+	}
 	if req.Traceparent != "" {
 		// Whoever called the plugin has a trace of its own: join it.
 		ctx = propagation.TraceContext{}.Extract(ctx, propagation.MapCarrier{"traceparent": req.Traceparent})

@@ -33,6 +33,9 @@ type Request struct {
 	// variable), the CNI call becomes a part of it; otherwise the agent
 	// starts a new trace.
 	Traceparent string `json:"traceparent,omitempty"`
+	// Explain asks for a dry run: every step reports what it would change
+	// and changes nothing. The answer has the same shape as a real one.
+	Explain bool `json:"explain,omitempty"`
 }
 
 // Response is the answer to one Request.

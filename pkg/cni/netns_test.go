@@ -233,3 +233,95 @@ func TestObservabilityOverhead(t *testing.T) {
 	t.Logf("average ADD over %d rounds: %.2f ms with the recorder, %.2f ms without (difference %.2f ms)",
 		rounds, with, without, with-without)
 }
+
+// A dry run with the real plumber: every step of ADD is reported with the
+// state it would produce, and neither the node nor the pod is touched.
+func TestRealDryRunLeavesNothingBehind(t *testing.T) {
+	const bridge = "owlcnidry0"
+	podNS, err := testutils.NewNS()
+	if err != nil {
+		t.Fatalf("create a network namespace (run as root, see `make test-netns`): %v", err)
+	}
+	t.Cleanup(func() {
+		_ = podNS.Close()
+		_ = testutils.UnmountNS(podNS)
+		if l, err := netlink.LinkByName(bridge); err == nil {
+			_ = netlink.LinkDel(l)
+		}
+	})
+	saved := testNetns
+	testNetns = podNS.Path()
+	t.Cleanup(func() { testNetns = saved })
+
+	dir := t.TempDir()
+	cfg := `{"cniVersion":"1.1.0","name":"owlcni","type":"owlcni","subnet":"10.96.200.0/24","bridge":"` + bridge +
+		`","dataDir":"` + dir + `"}`
+	nothing := func(when string) {
+		t.Helper()
+		if _, err := netlink.LinkByName(bridge); err == nil {
+			t.Errorf("%s: bridge %s exists", when, bridge)
+		}
+		if _, err := netlink.LinkByName(iface.HostVethName("abc123", "eth0")); err == nil {
+			t.Errorf("%s: the host end of a veth pair exists", when)
+		}
+		_ = podNS.Do(func(ns.NetNS) error {
+			if _, err := netlink.LinkByName("eth0"); err == nil {
+				t.Errorf("%s: eth0 exists in the pod", when)
+			}
+			return nil
+		})
+		for _, sub := range []string{"ipam", "ifaces"} {
+			files, _ := filepath.Glob(filepath.Join(dir, sub, "*.json"))
+			if len(files) != 0 {
+				t.Errorf("%s: files in %s: %v", when, sub, files)
+			}
+		}
+	}
+
+	t.Setenv(ExplainEnv, "1")
+	add := runPlugin(t, "ADD", cfg)
+	if add.exit != 0 {
+		t.Fatalf("dry ADD: %s", add.stdout)
+	}
+	nothing("after a dry ADD")
+
+	// The same steps as a real ADD, each marked as not run.
+	var names []string
+	for _, e := range add.events {
+		if e.Result != observe.ResultDryRun {
+			t.Errorf("step %s has result %q, want %q", e.Step, e.Result, observe.ResultDryRun)
+		}
+		names = append(names, e.Step)
+	}
+	want := "ipam.allocate iface.bridge.ensure iface.veth.create iface.veth.plug " +
+		"iface.pod.address iface.pod.up iface.pod.route iface.pod.announce iface.record.save"
+	if got := strings.Join(names, " "); got != want {
+		t.Errorf("dry ADD steps:\n got %s\nwant %s", got, want)
+	}
+	// The plan is concrete: the address, and where the pod's end will be.
+	for _, e := range add.events {
+		after, _ := json.Marshal(e.After)
+		switch e.Step {
+		case "iface.pod.route":
+			for _, part := range []string{`"10.96.200.2/24"`, `"default via 10.96.200.1"`, `"up":true`} {
+				if !strings.Contains(string(after), part) {
+					t.Errorf("iface.pod.route: the planned state lacks %s: %s", part, after)
+				}
+			}
+		case "iface.veth.plug":
+			if !strings.Contains(string(after), `"master":"`+bridge+`"`) {
+				t.Errorf("iface.veth.plug: the planned state does not name the bridge: %s", after)
+			}
+		}
+	}
+	var res addResult
+	if err := json.Unmarshal([]byte(add.stdout), &res); err != nil || len(res.IPs) != 1 || res.IPs[0].Address != "10.96.200.2/24" {
+		t.Errorf("dry ADD result = %s (%v)", add.stdout, err)
+	}
+
+	// DEL and CHECK as dry runs on a pod that has nothing.
+	if c := runPlugin(t, "DEL", cfg); c.exit != 0 {
+		t.Errorf("dry DEL: %s", c.stdout)
+	}
+	nothing("after a dry DEL")
+}

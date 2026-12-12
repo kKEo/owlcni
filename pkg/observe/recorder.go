@@ -35,6 +35,28 @@ type Call struct {
 
 type callKey struct{}
 
+type explainKey struct{}
+
+// ResultDryRun is the "result" of an event for a step that was not run
+// because the call is in explain mode.
+const ResultDryRun = "dry-run"
+
+// WithExplain marks the context as a dry run. Every Step that gets it
+// reports what it would do and does not do it: its function is never
+// called. Because all changes to a node happen inside steps, a call made
+// with such a context changes nothing.
+func WithExplain(ctx context.Context) context.Context {
+	return context.WithValue(ctx, explainKey{}, true)
+}
+
+// Explaining tells whether the context is a dry run. Modules ask it where
+// their code between two steps needs something an earlier step would have
+// created.
+func Explaining(ctx context.Context) bool {
+	on, _ := ctx.Value(explainKey{}).(bool)
+	return on
+}
+
 func callFrom(ctx context.Context) Call {
 	c, _ := ctx.Value(callKey{}).(Call)
 	return c
@@ -110,13 +132,20 @@ func (r *Recorder) StartCall(ctx context.Context, call Call) (context.Context, f
 		attribute.String("cni.ifname", call.IfName),
 		attribute.String("k8s.pod", call.Pod),
 	))
+	explain := Explaining(ctx)
+	if explain {
+		span.SetAttributes(attribute.Bool("owlcni.dry_run", true))
+	}
 	return ctx, func(err error) {
 		if err != nil {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
 		}
 		span.End()
-		r.cfg.Metrics.call(call.Verb, r.now().Sub(start), err)
+		if !explain {
+			// A dry run did nothing, so it is not counted as a call.
+			r.cfg.Metrics.call(call.Verb, r.now().Sub(start), err)
+		}
 	}
 }
 
@@ -156,7 +185,19 @@ func TraceID(ctx context.Context) string {
 // carries the step, the error and whatever state fn still returned, and the
 // event says "error".
 func (r *Recorder) Step(ctx context.Context, name, object string, before any, fn func(ctx context.Context) (after any, err error)) error {
+	return r.StepPlanned(ctx, name, object, before, nil, fn)
+}
+
+// StepPlanned is Step for a step that can say beforehand what the object
+// will look like afterwards. In a dry run (WithExplain) fn is not called and
+// the event shows planned as the state after, with the result "dry-run".
+// Otherwise planned is ignored and the step runs like any other.
+func (r *Recorder) StepPlanned(ctx context.Context, name, object string, before, planned any, fn func(ctx context.Context) (after any, err error)) error {
+	explain := Explaining(ctx)
 	if r == nil {
+		if explain {
+			return nil
+		}
 		_, err := fn(ctx)
 		return err
 	}
@@ -170,7 +211,10 @@ func (r *Recorder) Step(ctx context.Context, name, object string, before any, fn
 
 	var after any
 	var err error
-	if (r.cfg.FailStep != "" && r.cfg.FailStep == name) || (call.FailStep != "" && call.FailStep == name) {
+	if explain {
+		after = planned
+		span.SetAttributes(attribute.Bool("owlcni.dry_run", true))
+	} else if (r.cfg.FailStep != "" && r.cfg.FailStep == name) || (call.FailStep != "" && call.FailStep == name) {
 		err = fmt.Errorf("step %s %w: remove \"failStep\" from the OwlCNI config to make it work again", name, ErrInjected)
 	} else {
 		after, err = fn(ctx)
@@ -185,7 +229,9 @@ func (r *Recorder) Step(ctx context.Context, name, object string, before any, fn
 		span.SetStatus(codes.Ok, "")
 	}
 	span.End()
-	r.cfg.Metrics.step(name, took, err)
+	if !explain {
+		r.cfg.Metrics.step(name, took, err)
+	}
 
 	if r.cfg.Sink != nil {
 		sc := span.SpanContext()
@@ -206,6 +252,9 @@ func (r *Recorder) Step(ctx context.Context, name, object string, before any, fn
 		}
 		if err != nil {
 			ev.Error = err.Error()
+		}
+		if explain {
+			ev.Result = ResultDryRun
 		}
 		if werr := r.cfg.Sink.Write(ev); werr != nil {
 			// A missing event must not fail the pod's networking.

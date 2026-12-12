@@ -169,38 +169,52 @@ func (f *File) Allocate(ctx context.Context, containerID, ifName, pod string) (L
 	}
 	before := Pool{Leased: len(leases), Capacity: f.Capacity()}
 
+	// Decide first, write second. The decision reads only, so a dry run can
+	// show which address the pod would get without taking it.
 	after := before
 	var lease Lease
-	err = f.Recorder.Step(ctx, "ipam.allocate", f.subnet.String(), before, func(context.Context) (any, error) {
-		taken := make(map[string]bool, len(leases))
-		for _, l := range leases {
-			if l.ContainerID == containerID && l.IfName == ifName {
-				lease = l
-				after.IP, after.Reused = l.IP.String(), true
-				return after, nil
-			}
-			taken[l.IP.String()] = true
+	reused, exhausted := false, true
+	taken := make(map[string]bool, len(leases))
+	for _, l := range leases {
+		if l.ContainerID == containerID && l.IfName == ifName {
+			lease, reused, exhausted = l, true, false
+			after.IP, after.Reused = l.IP.String(), true
 		}
-		// Offset 0 is the network address, 1 the gateway, size-1 the broadcast.
-		for i := uint32(2); i < f.size()-1; i++ {
-			ip := f.at(i)
-			if taken[ip.String()] {
-				continue
-			}
-			l := Lease{IP: ip, ContainerID: containerID, IfName: ifName, Pod: pod, Time: f.now().UTC()}
-			if err := f.write(l); err != nil {
-				return after, err
-			}
-			lease = l
+		taken[l.IP.String()] = true
+	}
+	// Offset 0 is the network address, 1 the gateway, size-1 the broadcast.
+	for i := uint32(2); !reused && i < f.size()-1; i++ {
+		if ip := f.at(i); !taken[ip.String()] {
+			lease = Lease{IP: ip, ContainerID: containerID, IfName: ifName, Pod: pod, Time: f.now().UTC()}
+			exhausted = false
 			after.Leased++
 			after.IP = ip.String()
+			break
+		}
+	}
+	full := fmt.Errorf("%w %s (%d of %d leased): delete pods on this node or give it a larger subnet",
+		ErrExhausted, f.subnet, len(leases), f.Capacity())
+
+	err = f.Recorder.StepPlanned(ctx, "ipam.allocate", f.subnet.String(), before, after, func(context.Context) (any, error) {
+		switch {
+		case exhausted:
+			return before, full
+		case reused:
 			return after, nil
 		}
-		return after, fmt.Errorf("%w %s (%d of %d leased): delete pods on this node or give it a larger subnet",
-			ErrExhausted, f.subnet, len(leases), f.Capacity())
+		if err := f.write(lease); err != nil {
+			return before, err
+		}
+		return after, nil
 	})
 	if err != nil {
 		return Lease{}, err
+	}
+	if observe.Explaining(ctx) {
+		if exhausted {
+			return Lease{}, full
+		}
+		return lease, nil
 	}
 	f.Recorder.Metrics().SetPool(after.Leased, f.Capacity())
 	return lease, nil
@@ -238,8 +252,15 @@ func (f *File) Release(ctx context.Context, containerID, ifName string) error {
 		return err
 	}
 	before := Pool{Leased: len(leases), Capacity: f.Capacity()}
+	planned := before
+	for _, l := range leases {
+		if l.ContainerID == containerID && l.IfName == ifName {
+			planned.Leased--
+			planned.IP = l.IP.String()
+		}
+	}
 	after := before
-	err = f.Recorder.Step(ctx, "ipam.release", containerID+"/"+ifName, before, func(context.Context) (any, error) {
+	err = f.Recorder.StepPlanned(ctx, "ipam.release", containerID+"/"+ifName, before, planned, func(context.Context) (any, error) {
 		for _, l := range leases {
 			if l.ContainerID != containerID || l.IfName != ifName {
 				continue
@@ -252,7 +273,9 @@ func (f *File) Release(ctx context.Context, containerID, ifName string) error {
 		}
 		return after, nil
 	})
-	f.Recorder.Metrics().SetPool(after.Leased, f.Capacity())
+	if !observe.Explaining(ctx) {
+		f.Recorder.Metrics().SetPool(after.Leased, f.Capacity())
+	}
 	return err
 }
 

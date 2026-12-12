@@ -245,3 +245,46 @@ func TestPoolMetrics(t *testing.T) {
 		t.Error("pool gauges were not set")
 	}
 }
+
+func TestExplainNeverRunsTheStep(t *testing.T) {
+	sink := &MemorySink{}
+	metrics := NewMetrics()
+	r, err := New(context.Background(), Config{Sink: sink, Metrics: metrics, FailStep: "x.fail"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, end := r.StartCall(WithExplain(context.Background()), Call{Verb: "ADD"})
+	ran := false
+	fn := func(context.Context) (any, error) {
+		ran = true
+		return "done", nil
+	}
+	if err := r.StepPlanned(ctx, "x.change", "thing", "old", "new", fn); err != nil {
+		t.Fatal(err)
+	}
+	// Not even the fault switch fires: nothing runs, so nothing can fail.
+	if err := r.Step(ctx, "x.fail", "thing", "old", fn); err != nil {
+		t.Fatal(err)
+	}
+	end(nil)
+	if ran {
+		t.Fatal("a dry run called the step's function")
+	}
+	events := sink.Events()
+	if len(events) != 2 || events[0].Result != ResultDryRun || events[0].Before != "old" || events[0].After != "new" {
+		t.Errorf("events = %+v", events)
+	}
+	if events[1].After != nil {
+		t.Errorf("a step without a plan must show no state after: %+v", events[1])
+	}
+	if n := testutil.CollectAndCount(metrics.Registry); n != 2 {
+		// Only the two pool gauges, which always exist: no call, no step.
+		t.Errorf("a dry run was counted: %d metric series", n)
+	}
+
+	// A nil recorder must skip the function too.
+	var none *Recorder
+	if err := none.Step(WithExplain(context.Background()), "x.change", "thing", nil, fn); err != nil || ran {
+		t.Errorf("nil recorder in a dry run: err = %v, ran = %v", err, ran)
+	}
+}

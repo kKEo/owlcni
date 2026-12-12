@@ -27,7 +27,7 @@ type fakePlumber struct {
 	tamper    func(*iface.State)
 }
 
-func (f *fakePlumber) Attach(_ context.Context, req iface.Request) (*iface.Attachment, error) {
+func (f *fakePlumber) Attach(ctx context.Context, req iface.Request) (*iface.Attachment, error) {
 	if f.attachErr != nil {
 		return nil, f.attachErr
 	}
@@ -45,11 +45,16 @@ func (f *fakePlumber) Attach(_ context.Context, req iface.Request) (*iface.Attac
 		Address:     req.Address.String(),
 		Gateway:     req.Gateway.String(),
 	}
-	f.attached[key] = a
+	if !observe.Explaining(ctx) {
+		f.attached[key] = a
+	}
 	return a, nil
 }
 
-func (f *fakePlumber) Detach(_ context.Context, containerID, ifName string) error {
+func (f *fakePlumber) Detach(ctx context.Context, containerID, ifName string) error {
+	if observe.Explaining(ctx) {
+		return nil
+	}
 	delete(f.attached, iface.HostVethName(containerID, ifName))
 	return nil
 }
@@ -434,6 +439,53 @@ func TestWithoutTheAgentTheNodeIsNotReady(t *testing.T) {
 	}
 	if code := errorCode(t, runPlugin(t, "ADD", cfg)); code != 11 {
 		t.Errorf("ADD: code = %v, want 11 (try again later)", code)
+	}
+}
+
+func TestExplainChangesNothing(t *testing.T) {
+	n := newNode(t)
+	cfg := n.conf("1.1.0", "10.244.1.0/24", "")
+	t.Setenv(ExplainEnv, "1")
+
+	c := runPlugin(t, "ADD", cfg)
+	if c.exit != 0 {
+		t.Fatalf("ADD: %s", c.stdout)
+	}
+	// The answer names the address the pod would get...
+	var got addResult
+	if err := json.Unmarshal([]byte(c.stdout), &got); err != nil || len(got.IPs) != 1 || got.IPs[0].Address != "10.244.1.2/24" {
+		t.Fatalf("result = %s (%v)", c.stdout, err)
+	}
+	// ...but nothing took it.
+	if l := n.leases(t); len(l) != 0 {
+		t.Errorf("a dry run left leases: %v", l)
+	}
+	if got := c.steps(); got != "ipam.allocate!" {
+		t.Errorf("steps = %q", got)
+	}
+	e := c.events[0]
+	if e.Result != observe.ResultDryRun {
+		t.Errorf("result = %q, want %q", e.Result, observe.ResultDryRun)
+	}
+	after, _ := e.After.(map[string]any)
+	if after["ip"] != "10.244.1.2" || after["leased"] != float64(1) {
+		t.Errorf("the event does not show the plan: after = %v", e.After)
+	}
+	if !c.record.DryRun {
+		t.Error("the call log does not mark the call as a dry run")
+	}
+
+	// A dry run of DEL leaves a real attachment alone.
+	t.Setenv(ExplainEnv, "")
+	if c := runPlugin(t, "ADD", cfg); c.exit != 0 {
+		t.Fatalf("real ADD: %s", c.stdout)
+	}
+	t.Setenv(ExplainEnv, "1")
+	if c := runPlugin(t, "DEL", cfg); c.exit != 0 || c.steps() != "ipam.release!" {
+		t.Fatalf("dry DEL: exit %d, steps %q, %s", c.exit, c.steps(), c.stdout)
+	}
+	if l := n.leases(t); len(l) != 1 {
+		t.Errorf("a dry run of DEL removed the lease: %v", l)
 	}
 }
 
