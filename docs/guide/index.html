@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OwlCNI: a Kubernetes pod network you can watch being built</title>
+<meta name="description" content="OwlCNI is a small Kubernetes network plugin for learning. Every step it takes to connect a pod is recorded, traced and explained. Start with the user guide.">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<style>
+  /* Twilight ink on moonlight paper; owl-eye amber for what you can act on. */
+  :root {
+    --paper: #f3f4fa;
+    --ink: #1b2340;
+    --muted: #565b7c;
+    --line: #cfd3e8;
+    --raised: #ffffff;
+    --amber: #e89b2c;
+    --amber-ink: #1b2340;
+    --link: #3d3f8f;
+    --night: #161b33;
+    --night-text: #eceefa;
+    --night-muted: #a3a8c8;
+    --night-amber: #f2b04a;
+    --owl-head: #1b2340;
+    --owl-eye: #f3f4fa;
+    --owl-iris: #e89b2c;
+    --display: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+    --text: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+    --code: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #161b33;
+      --ink: #eceefa;
+      --muted: #a3a8c8;
+      --line: #343c68;
+      --raised: #1f2647;
+      --amber: #f2b04a;
+      --amber-ink: #161b33;
+      --link: #b9bdf5;
+      --night: #0f1328;
+      --owl-head: #eceefa;
+      --owl-eye: #161b33;
+      --owl-iris: #f2b04a;
+    }
+  }
+
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 17px/1.6 var(--text); }
+  a { color: var(--link); text-underline-offset: 0.18em; }
+  a:focus-visible, .button:focus-visible { outline: 3px solid var(--amber); outline-offset: 3px; border-radius: 4px; }
+  img { max-width: 100%; height: auto; display: block; }
+  code { font-family: var(--code); font-size: 0.9em; }
+
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+
+  /* Header */
+  .top { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding-block: 20px; }
+  .brand { display: inline-flex; align-items: center; gap: 12px; color: var(--ink); text-decoration: none; font: 600 1.35rem/1 var(--display); letter-spacing: 0.01em; }
+  .brand svg { width: 40px; height: 40px; flex: none; }
+  .owl-head { fill: var(--owl-head); }
+  .owl-eye { fill: var(--owl-eye); }
+  .owl-iris { fill: var(--owl-iris); }
+  .top nav { display: flex; flex-wrap: wrap; gap: 4px 22px; font-size: 0.95rem; }
+  .top nav a { color: var(--ink); text-decoration: none; padding: 4px 0; border-bottom: 2px solid transparent; }
+  .top nav a:hover { border-bottom-color: var(--amber); }
+
+  /* Hero */
+  .hero { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 56px; align-items: center; padding-block: 56px 80px; }
+  .hero h1 { font: 600 clamp(2.4rem, 5.2vw, 4rem)/1.06 var(--display); letter-spacing: -0.015em; margin: 0 0 24px; text-wrap: balance; }
+  .lede { font-size: 1.2rem; line-height: 1.55; color: var(--muted); margin: 0 0 32px; max-width: 34em; }
+  .actions { display: flex; flex-wrap: wrap; gap: 14px; }
+  .button { display: inline-block; padding: 13px 22px; border-radius: 8px; font-weight: 600; text-decoration: none; border: 2px solid var(--ink); color: var(--ink); }
+  .button.primary { background: var(--amber); border-color: var(--amber); color: var(--amber-ink); }
+  .button:hover { transform: translateY(-1px); }
+
+  /* The terminal is night in both modes: it is what the owl sees. */
+  .terminal { background: var(--night); color: var(--night-text); border-radius: 14px; padding: 22px 24px 24px; font: 0.82rem/1.65 var(--code); overflow-x: auto; box-shadow: 0 24px 60px -28px rgba(22, 27, 51, 0.65); border: 1px solid #2c3463; }
+  .terminal pre { margin: 0; font: inherit; }
+  .terminal .prompt { color: var(--night-amber); }
+  .terminal .dim { color: var(--night-muted); }
+  .terminal .ok { color: var(--night-amber); }
+  .terminal .head { color: #ffffff; font-weight: 700; }
+
+  /* Sections */
+  section { padding: 72px 0; border-top: 1px solid var(--line); }
+  section h2 { font: 600 clamp(1.7rem, 3vw, 2.3rem)/1.15 var(--display); letter-spacing: -0.01em; margin: 0 0 16px; text-wrap: balance; }
+  section > .wrap > p.intro { color: var(--muted); max-width: 40em; margin: 0 0 40px; font-size: 1.08rem; }
+
+  .parts { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 7fr); gap: 48px; align-items: start; }
+  .parts dl { margin: 0; }
+  .parts dt { font: 600 1.15rem/1.3 var(--display); margin: 0 0 4px; }
+  .parts dt code { font-size: 0.85em; }
+  .parts dd { margin: 0 0 24px; color: var(--muted); }
+  .figure { margin: 0; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+  .figure figcaption { padding: 12px 18px; font-size: 0.9rem; color: var(--muted); border-top: 1px solid var(--line); background: var(--raised); }
+
+  .records { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 40px; margin: 0; }
+  .records div { border-top: 3px solid var(--ink); padding-top: 16px; }
+  .records dt { font: 600 1.25rem/1.3 var(--display); margin: 0 0 6px; }
+  .records dd { margin: 0; color: var(--muted); }
+  .records dd code { color: var(--ink); }
+
+  /* Documentation: one card per book, as the docs template wants. */
+  .docs { display: grid; grid-template-columns: minmax(0, 6fr) minmax(0, 5fr); gap: 48px; align-items: start; }
+  .cards { display: grid; gap: 20px; }
+  a.card { display: block; text-decoration: none; color: inherit; background: var(--raised); border: 2px solid var(--ink); border-radius: 14px; padding: 28px 30px 30px; }
+  a.card:hover { border-color: var(--amber); }
+  .tag { display: inline-block; font-size: 0.85rem; font-weight: 600; background: var(--amber); color: var(--amber-ink); padding: 2px 10px; border-radius: 999px; }
+  .card h2, .card h3 { font: 600 1.7rem/1.2 var(--display); margin: 14px 0 8px; }
+  .card p { margin: 0 0 14px; color: var(--muted); }
+  .card ul { margin: 0; padding-left: 20px; }
+  .card li { margin: 4px 0; }
+
+  .guides h3 { font: 600 1.25rem/1.3 var(--display); margin: 0 0 6px; }
+  .guides p { margin: 0 0 14px; color: var(--muted); }
+  .guides ol { margin: 0 0 20px; padding: 0; list-style: none; counter-reset: guide -1; }
+  .guides li { counter-increment: guide; display: grid; grid-template-columns: 2.2em 1fr; padding: 9px 0; border-bottom: 1px solid var(--line); }
+  .guides li::before { content: counter(guide); font: 600 1.05rem/1.6 var(--display); color: var(--muted); }
+
+  footer { border-top: 1px solid var(--line); padding: 32px 0 48px; color: var(--muted); font-size: 0.95rem; }
+  footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 32px; justify-content: space-between; }
+
+  @media (max-width: 880px) {
+    .hero, .parts, .docs { grid-template-columns: minmax(0, 1fr); gap: 36px; }
+    .hero { padding-block: 32px 56px; }
+    .records { grid-template-columns: minmax(0, 1fr); gap: 28px; }
+    section { padding: 52px 0; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .button:hover { transform: none; }
+  }
+</style>
+</head>
+<body>
+
+<header class="wrap top">
+  <a class="brand" href="./" aria-label="OwlCNI home">
+    <svg viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+      <path class="owl-head" d="M11 9 L23 17.5 Q32 14.5 41 17.5 L53 9 Q56.5 20 56.5 33 A24.5 24.5 0 0 1 7.5 33 Q7.5 20 11 9 Z"/>
+      <circle class="owl-eye" cx="21.5" cy="33.5" r="11"/>
+      <circle class="owl-eye" cx="42.5" cy="33.5" r="11"/>
+      <circle class="owl-iris" cx="21.5" cy="33.5" r="6.5"/>
+      <circle class="owl-iris" cx="42.5" cy="33.5" r="6.5"/>
+      <circle class="owl-head" cx="21.5" cy="33.5" r="3.2"/>
+      <circle class="owl-head" cx="42.5" cy="33.5" r="3.2"/>
+      <path class="owl-head" d="M10 16 L32 25.5 L54 16 L54 21.5 L32 30.5 L10 21.5 Z"/>
+      <path class="owl-iris" d="M32 39.5 L28.4 45.5 L32 51.5 L35.6 45.5 Z"/>
+    </svg>
+    OwlCNI
+  </a>
+  <nav aria-label="Site">
+    <a href="user/">User guide</a>
+    <a href="#architecture">Architecture</a>
+    <a href="https://github.com/kKEo/owlcni/blob/master/lab/guides/README.md">Lab guides</a>
+    <a href="https://github.com/kKEo/owlcni">GitHub</a>
+  </nav>
+</header>
+
+<main>
+  <div class="wrap hero">
+    <div>
+      <h1>A Kubernetes pod network you can watch being built.</h1>
+      <p class="lede">OwlCNI is a small network plugin made for learning. Every step it takes to connect a pod is recorded, can be traced back to that pod, and is explained in plain words.</p>
+      <div class="actions">
+        <a class="button primary" href="user/">Start with the user guide</a>
+        <a class="button" href="#architecture">See how it works</a>
+      </div>
+    </div>
+    <div class="terminal" role="img" aria-label="Terminal output of owlctl explain for the pod web-1: its address, its interfaces, that the recorded and live state agree, and the nine steps that connected it, each marked ok with its duration.">
+<pre><span class="prompt">$</span> owlctl explain pod/web-1
+<span class="head">Pod default/web-1 on node owlcni-worker</span>
+
+<span class="head">Address</span>
+  10.244.1.3/24, leased from the node's range 10.244.1.0/24
+  gateway 10.244.1.1: the address of bridge owl0 on the node
+
+<span class="head">Recorded state and live state</span>
+  agree: the kernel has what OwlCNI recorded
+
+<span class="head">How it was built</span>
+  1. ipam.allocate        <span class="dim">0.24 ms</span>  <span class="ok">ok</span>
+  2. iface.bridge.ensure  <span class="dim">0.45 ms</span>  <span class="ok">ok</span>
+  3. iface.veth.create    <span class="dim">4.12 ms</span>  <span class="ok">ok</span>
+  4. iface.veth.plug      <span class="dim">0.59 ms</span>  <span class="ok">ok</span>
+  5. iface.pod.address    <span class="dim">0.45 ms</span>  <span class="ok">ok</span>
+  6. iface.pod.up         <span class="dim">0.50 ms</span>  <span class="ok">ok</span>
+  7. iface.pod.route      <span class="dim">0.29 ms</span>  <span class="ok">ok</span>
+  8. iface.pod.announce   <span class="dim">5.69 ms</span>  <span class="ok">ok</span>
+  9. iface.record.save    <span class="dim">0.23 ms</span>  <span class="ok">ok</span></pre>
+    </div>
+  </div>
+
+  <section id="architecture">
+    <div class="wrap">
+      <h2>How the parts fit together</h2>
+      <p class="intro">Kubernetes does not connect pods itself. It asks a network plugin to do it. OwlCNI is that plugin, split into three programs so that you can watch one of them work.</p>
+      <div class="parts">
+        <dl>
+          <dt>The plugin, <code>owlcni</code></dt>
+          <dd>Runs for a fraction of a second each time Kubernetes asks for a pod to be connected. It passes the request on and prints the answer.</dd>
+          <dt>The agent, <code>owlcni-agent</code></dt>
+          <dd>Runs on every node. It leases the pod an address, joins the pod to the node's bridge with a virtual cable, and keeps the routes to the other nodes.</dd>
+          <dt>The explainer, <code>owlctl</code></dt>
+          <dd>Runs on your machine. It asks the agents what they did, and prints it as a story about one pod.</dd>
+          <dt>Two ways across nodes</dt>
+          <dd>Plain routes or a VXLAN tunnel. Switch between them with one command and compare what changes.</dd>
+        </dl>
+        <figure class="figure">
+          <img src="user/images/architecture.svg" width="672" height="944" alt="On one Kubernetes node the container runtime calls the owlcni plugin, which hands the call to the owlcni-agent over a Unix socket. The agent leases an address, plugs the pod into the bridge owl0, keeps routes or a tunnel to the other nodes, writes an event log, and sends spans to Jaeger and metrics to Prometheus. owlctl on your machine asks the agent for its state through the Kubernetes API server.">
+          <figcaption>One node of the cluster. The amber box is the agent: everything OwlCNI changes goes through it. The <a href="user/">user guide</a> takes it apart step by step.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <h2>Three records of every step, tied together by one ID</h2>
+      <p class="intro">Whatever the agent does for a pod, it writes down three times, each for a different question. The same trace ID is on all three, and on the pod's events in Kubernetes.</p>
+      <dl class="records">
+        <div>
+          <dt>Event log</dt>
+          <dd>What exactly changed, with the state before and after. Read it with <code>owlctl events</code>.</dd>
+        </div>
+        <div>
+          <dt>Trace</dt>
+          <dd>Which steps ran, in what order, and how long each took. A failed step shows in red, followed by the cleanup.</dd>
+        </div>
+        <div>
+          <dt>Metrics</dt>
+          <dd>How many requests, how many addresses in use, how long steps take over time.</dd>
+        </div>
+      </dl>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <h2>Documentation</h2>
+      <p class="intro">Start with the user guide. When you want to get your hands dirty, the lab guides go through OwlCNI in the order it was built, and each one ends with something to break.</p>
+      <div class="docs">
+        <div class="cards">
+          <a class="card" href="user/">
+            <div class="tag">For everyone</div>
+            <h2>User guide</h2>
+            <p>What OwlCNI is, how it connects a pod, and how to see it happen on your own computer. No networking knowledge needed.</p>
+            <ul><li>A ten-minute quick start, from nothing to an explained pod</li><li>How it works, with the picture above taken apart</li><li>Everyday tasks, troubleshooting by error message, and a glossary</li></ul>
+          </a>
+        </div>
+        <div class="guides">
+          <h3>Seven lab guides</h3>
+          <p>Hands-on, in the repository. The numbers are the milestones OwlCNI was built in.</p>
+          <ol>
+            <li><a href="https://github.com/kKEo/owlcni/blob/master/lab/guides/00-foundations.md">Why the nodes are NotReady</a></li>
+            <li><a href="https://github.com/kKEo/owlcni/blob/master/lab/guides/01-hello-cni.md">The conversation with the plugin</a></li>
+            <li><a href="https://github.com/kKEo/owlcni/blob/master/lab/guides/02-single-node.md">Pods on one node</a></li>
+            <li><a href="https://github.com/kKEo/owlcni/blob/master/lab/guides/03-observability.md">Watching OwlCNI work</a></li>
+            <li><a href="https://github.com/kKEo/owlcni/blob/master/lab/guides/04-multi-node.md">The agent and pods on different nodes</a></li>
+            <li><a href="https://github.com/kKEo/owlcni/blob/master/lab/guides/05-owlctl.md">owlctl and the dry run</a></li>
+            <li><a href="https://github.com/kKEo/owlcni/blob/master/lab/guides/06-dataplanes.md">Routes against a tunnel</a></li>
+          </ol>
+          <p>For how each part is designed, read the <a href="https://github.com/kKEo/owlcni/blob/master/docs/design/README.md">design notes</a>.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>OwlCNI is a teaching tool, not a network for production clusters.</span>
+    <span>Source and issues: <a href="https://github.com/kKEo/owlcni">github.com/kKEo/owlcni</a>. Licence: <a href="https://github.com/kKEo/owlcni/blob/master/LICENSE">Apache-2.0</a>.</span>
+  </div>
+</footer>
+
+</body>
+</html>
