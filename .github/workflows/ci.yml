@@ -62,3 +62,14 @@ jobs:
       - name: What the agents logged, when something failed
         if: failure()
         run: make lab-status lab-logs lab-state CONTAINER_TOOL=docker
+
+  guides:
+    name: the lab guides work as written
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      # Runs the code blocks of lab/guides/*.md in order, on a fresh lab.
+      - run: make test-guides CONTAINER_TOOL=docker
