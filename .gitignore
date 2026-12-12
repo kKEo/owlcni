@@ -1,2 +1,5 @@
 # Build output of `make build`
 /bin/
+
+# The documentation site built by `make docs`
+/site/

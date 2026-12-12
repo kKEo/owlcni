@@ -175,6 +175,15 @@ bin/owlctl events --pod default/web-1 --full    # the steps, with the state befo
 
 [lab/guides/05-owlctl.md](lab/guides/05-owlctl.md) walks through it.
 
+## Documentation
+
+- **[User guide](docs/guide/user/README.md)**: what OwlCNI is and how to see it work, for
+  beginners. `make docs-site` builds it with its landing page and serves it locally;
+  `.github/workflows/docs.yml` publishes the same site to GitHub Pages once Pages is
+  switched on for the repository (Settings, Pages, Source: GitHub Actions).
+- **[Lab guides](lab/guides/README.md)**: seven hands-on guides, each with things to break.
+- **[Design notes](docs/design/README.md)**: one short note per module.
+
 ## Repository layout
 
 ```
@@ -195,6 +204,7 @@ deploy/            DaemonSet, RBAC, CNI config, Jaeger and Prometheus manifests
 lab/               kind config, scripts, the demo, guides per milestone
 test/e2e/          tests that run against the lab cluster
 docs/design/       one short design note per module
+docs/guide/        the documentation site: landing page, logo and the user guide
 ```
 
 Start with [docs/design/README.md](docs/design/README.md).

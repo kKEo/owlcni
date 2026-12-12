@@ -112,3 +112,44 @@ lab-calls: ## Print every node's log of CNI calls (NODE=name for one node)
 
 lab-state: ## Show each node's leases, attachment records and bridge (NODE=name for one node)
 	./lab/lab.sh state $(NODE)
+
+# --- Documentation site -----------------------------------------------------
+# The books live in docs/guide/<book>/, one landing page above them. They are
+# built with mdBook (a single static binary: https://github.com/rust-lang/mdBook/releases)
+# and published to GitHub Pages by .github/workflows/docs.yml.
+
+DOCS   := docs/guide
+BOOKS  := user
+BOOK   ?= user
+MDBOOK ?= mdbook
+PORT   ?= 8000
+
+.PHONY: docs docs-check docs-build docs-serve docs-site docs-clean docs-diagrams
+
+docs: docs-check docs-build ## Check the docs, then build the site into site/
+
+docs-check: ## Check the docs' links and structure
+	./scripts/docs-check.sh
+
+docs-build: ## Build all books into site/ and copy the landing page and logo to the site root
+	@command -v $(MDBOOK) >/dev/null || { echo "mdbook not found; install it (https://github.com/rust-lang/mdBook/releases) or set MDBOOK=/path/to/mdbook" >&2; exit 1; }
+	@rm -rf site
+	@for b in $(BOOKS); do $(MDBOOK) build $(DOCS)/$$b || exit 1; done
+	@rm -f site/*/book.toml site/*/.gitbook.yaml
+	@cp $(DOCS)/index.html $(DOCS)/logo.svg site/ && touch site/.nojekyll
+	@echo "site built in site/"
+
+docs-serve: ## Preview one book with live reload (BOOK=user)
+	$(MDBOOK) serve $(DOCS)/$(BOOK) --open
+
+docs-site: docs-build ## Build everything and serve the whole site from the landing page (PORT=8000)
+	@echo "serving site/ at http://localhost:$(PORT)/ (Ctrl+C to stop)"
+	@python3 -m http.server $(PORT) --bind 127.0.0.1 --directory site
+
+docs-diagrams: ## Draw the docs' diagrams again from their specs (needs svggod)
+	svggod render $(DOCS)/user/images/architecture.yaml -o $(DOCS)/user/images/architecture.svg \
+		--theme '$(DOCS)/svg-theme/owl#auto' --effort high --previous $(DOCS)/user/images/architecture.svg --format text
+
+docs-clean: ## Remove the built site
+	rm -rf site
+
