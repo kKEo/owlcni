@@ -27,6 +27,10 @@ type Call struct {
 	ContainerID string
 	Netns       string
 	IfName      string
+	// FailStep makes the step with this name fail in this call only. The
+	// agent serves many calls with one Recorder, so the switch travels with
+	// the call.
+	FailStep string
 }
 
 type callKey struct{}
@@ -49,6 +53,10 @@ type Config struct {
 	Metrics *Metrics
 	// FailStep makes the step with this name fail without running.
 	FailStep string
+	// ExportTimeout is how long one export to the collector, and the last
+	// flush in Shutdown, may take. Zero means FlushTimeout, which suits a
+	// process that lives for one CNI call; the agent allows more.
+	ExportTimeout time.Duration
 	// TracerOptions are extra options for the tracer provider; tests use
 	// them to collect spans in memory.
 	TracerOptions []sdktrace.TracerProviderOption
@@ -69,7 +77,10 @@ type Recorder struct {
 
 // New builds a Recorder. Call Shutdown before the process exits.
 func New(ctx context.Context, cfg Config) (*Recorder, error) {
-	provider, err := newTracerProvider(ctx, cfg.OTLPEndpoint, cfg.Node, cfg.TracerOptions...)
+	if cfg.ExportTimeout <= 0 {
+		cfg.ExportTimeout = FlushTimeout
+	}
+	provider, err := newTracerProvider(ctx, cfg.OTLPEndpoint, cfg.Node, cfg.ExportTimeout, cfg.TracerOptions...)
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +151,7 @@ func (r *Recorder) Step(ctx context.Context, name, object string, before any, fn
 
 	var after any
 	var err error
-	if r.cfg.FailStep != "" && r.cfg.FailStep == name {
+	if (r.cfg.FailStep != "" && r.cfg.FailStep == name) || (call.FailStep != "" && call.FailStep == name) {
 		err = fmt.Errorf("step %s %w: remove \"failStep\" from the OwlCNI config to make it work again", name, ErrInjected)
 	} else {
 		after, err = fn(ctx)
@@ -186,13 +197,13 @@ func (r *Recorder) Step(ctx context.Context, name, object string, before any, fn
 }
 
 // Shutdown sends the spans that are still waiting and stops the recorder. It
-// waits at most FlushTimeout. A collector that cannot be reached is reported
+// waits at most the export timeout. A collector that cannot be reached is reported
 // on stderr only: tracing must never fail a CNI call.
 func (r *Recorder) Shutdown(ctx context.Context) {
 	if r == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, FlushTimeout)
+	ctx, cancel := context.WithTimeout(ctx, r.cfg.ExportTimeout)
 	defer cancel()
 	if err := r.provider.Shutdown(ctx); err != nil {
 		fmt.Fprintf(os.Stderr, "owlcni: traces were not sent to %s; check that the collector is running and reachable from this node, or remove \"otlpEndpoint\" from the owlcni config. (%v)\n",

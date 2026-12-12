@@ -26,7 +26,7 @@ const FlushTimeout = 500 * time.Millisecond
 // With an endpoint (for example "http://172.18.0.2:4318"), spans go to it
 // over OTLP/HTTP. Without one, spans are still created, so every event gets a
 // trace and span ID, but they are sent nowhere.
-func newTracerProvider(ctx context.Context, endpoint, node string, extra ...sdktrace.TracerProviderOption) (*sdktrace.TracerProvider, error) {
+func newTracerProvider(ctx context.Context, endpoint, node string, timeout time.Duration, extra ...sdktrace.TracerProviderOption) (*sdktrace.TracerProvider, error) {
 	attrs := []attribute.KeyValue{attribute.String("service.name", ServiceName)}
 	if node != "" {
 		attrs = append(attrs, attribute.String("k8s.node.name", node))
@@ -38,7 +38,7 @@ func newTracerProvider(ctx context.Context, endpoint, node string, extra ...sdkt
 	if endpoint != "" {
 		exporter, err := otlptracehttp.New(ctx,
 			otlptracehttp.WithEndpointURL(endpoint+"/v1/traces"),
-			otlptracehttp.WithTimeout(FlushTimeout),
+			otlptracehttp.WithTimeout(timeout),
 			// A retry would outlive the plugin process anyway.
 			otlptracehttp.WithRetry(otlptracehttp.RetryConfig{Enabled: false}),
 		)
