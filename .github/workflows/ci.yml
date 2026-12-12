@@ -56,7 +56,9 @@ jobs:
       # kind and kubectl are on the runner. Docker runs the nodes here; on a
       # developer's machine the default is podman.
       - run: make lab lab-observe CONTAINER_TOOL=docker
-      - run: make test-e2e
+      # The same tests on both routing modules; ROUTING switches the lab.
+      - run: make test-e2e ROUTING=static CONTAINER_TOOL=docker
+      - run: make test-e2e ROUTING=vxlan CONTAINER_TOOL=docker
       - name: What the agents logged, when something failed
         if: failure()
         run: make lab-status lab-logs lab-state CONTAINER_TOOL=docker

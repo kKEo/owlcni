@@ -154,6 +154,7 @@ type agentState struct {
 		} `json:"host"`
 	} `json:"attachments"`
 	Routes struct {
+		Module            string `json:"module"`
 		Wanted, Installed []struct {
 			PodCIDR string `json:"pod_cidr"`
 			Via     string `json:"via"`
@@ -222,6 +223,60 @@ func TestPodsOnDifferentNodes(t *testing.T) {
 			t.Errorf("%s: %d routes wanted, %d installed, with %d nodes in the cluster", n, len(st.Routes.Wanted), len(st.Routes.Installed), len(nodes))
 		}
 	}
+}
+
+// TestRoutingModule checks that cross-node traffic takes the way the lab's
+// routing module promises: through the tunnel with VXLAN, as plain routed
+// packets with static routes. `make test-e2e ROUTING=vxlan` (or static)
+// switches the lab and tells the test what to expect.
+func TestRoutingModule(t *testing.T) {
+	module := stateOf(t, nodeA).Routes.Module
+	if want := os.Getenv("OWLCNI_E2E_ROUTING"); want != "" && module != want {
+		t.Fatalf("the lab runs the routing module %q, the test was asked for %q", module, want)
+	}
+	// Pods made for this test, so that their MTU is the current module's.
+	startPod(t, "mod-a", nodeA, "sleep 86400")
+	startPod(t, "mod-b", nodeB, "sleep 86400")
+	agent := agentPodOn(t, nodeA)
+	tunnelled := func() int {
+		out, err := kubectl("-n", system, "exec", agent, "--", "cat", "/sys/class/net/owlvx0/statistics/tx_packets")
+		if err != nil {
+			return -1 // no tunnel interface
+		}
+		n := 0
+		_, _ = fmt.Sscanf(strings.TrimSpace(out), "%d", &n)
+		return n
+	}
+	mtu := strings.TrimSpace(must(t, "-n", namespace, "exec", "mod-a", "--", "cat", "/sys/class/net/eth0/mtu"))
+
+	before := tunnelled()
+	ping(t, "mod-a", podIP(t, "mod-b"))
+	after := tunnelled()
+
+	switch module {
+	case "vxlan":
+		if before < 0 || after-before < 2 {
+			t.Errorf("two pings crossed the nodes, but owlvx0 on %s sent %d more packets (from %d to %d): the traffic does not use the tunnel", nodeA, after-before, before, after)
+		}
+		if mtu != "1450" {
+			t.Errorf("pod MTU = %s; with VXLAN it must leave 50 bytes for the tunnel (1450 on the lab's 1500-byte network)", mtu)
+		}
+		// A packet as large as the pod's MTU allows must fit through the
+		// tunnel in one piece: 1450 = 20 (IP) + 8 (ICMP) + 1422.
+		if out, err := execIn("mod-a", "ping", "-c", "1", "-W", "2", "-s", "1422", podIP(t, "mod-b")); err != nil {
+			t.Errorf("a full-size packet did not get through the tunnel: %v\n%s", err, out)
+		}
+	case "static":
+		if before >= 0 {
+			t.Errorf("the static module left the tunnel interface owlvx0 on %s", nodeA)
+		}
+		if mtu != "1500" {
+			t.Errorf("pod MTU = %s, want 1500 with static routes", mtu)
+		}
+	default:
+		t.Errorf("unknown routing module %q in the agent's state", module)
+	}
+	must(t, "-n", namespace, "delete", "pod", "mod-a", "mod-b", "--wait=false")
 }
 
 func TestPodReachesANodeAddress(t *testing.T) {
