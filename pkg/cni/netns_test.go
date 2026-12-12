@@ -51,7 +51,7 @@ func TestRealAddCheckDel(t *testing.T) {
 	}
 	// No change without an event: this is everything ADD did, in order.
 	wantAdd := "ipam.allocate iface.bridge.ensure iface.veth.create iface.veth.plug " +
-		"iface.pod.address iface.pod.up iface.pod.route iface.record.save"
+		"iface.pod.address iface.pod.up iface.pod.route iface.pod.announce iface.record.save"
 	if got := add.steps(); got != wantAdd {
 		t.Errorf("ADD steps:\n got %s\nwant %s", got, wantAdd)
 	}

@@ -26,6 +26,7 @@ import (
 //	iface.pod.address     give the pod's interface its address
 //	iface.pod.up          set the pod's interface up
 //	iface.pod.route       add the pod's default route
+//	iface.pod.announce    tell the neighbours which MAC has the pod's address now (gratuitous ARP)
 //	iface.record.save     write the attachment record
 //	iface.veth.delete     delete the host end, and with it the pod's end
 //	iface.record.delete   remove the attachment record
@@ -227,6 +228,34 @@ func (p *Plumber) Attach(ctx context.Context, req Request) (*Attachment, error) 
 		return fail(err)
 	}
 
+	// Addresses are reused: the next pod gets the address of one that left,
+	// with another MAC. The node and the pod's neighbours remember the old
+	// MAC for up to a minute and would send into the void until then. A
+	// gratuitous ARP, a broadcast that says "this address is at this MAC",
+	// makes them update at once.
+	//
+	// The kernel can send it by itself when an interface comes up
+	// (arp_notify), but that moment is too early here: the bridge starts
+	// forwarding on the port only after it has noticed that the link is up,
+	// and drops the announcement. So wait for the port, then send.
+	err = p.Recorder.Step(ctx, "iface.pod.announce", req.IfName, nil, func(context.Context) (any, error) {
+		waitForCarrier(hostName, time.Second)
+		err := podNS.Do(func(ns.NetNS) error {
+			link, err := netlink.LinkByName(req.IfName)
+			if err != nil {
+				return fmt.Errorf("look up %s in the pod: %w", req.IfName, err)
+			}
+			return announce(link, req.Address.IP)
+		})
+		if err != nil {
+			return nil, fmt.Errorf("announce %s on %s: %w", req.Address.IP, req.IfName, err)
+		}
+		return map[string]string{"address": req.Address.IP.String(), "mac": pod().MAC}, nil
+	})
+	if err != nil {
+		return fail(err)
+	}
+
 	att := &Attachment{
 		ContainerID: req.ContainerID,
 		IfName:      req.IfName,
@@ -400,3 +429,16 @@ func isNotFound(err error) bool {
 
 // Attachments returns the record of every attachment on the node.
 func (p *Plumber) Attachments() ([]*Attachment, error) { return p.Records.List() }
+
+// waitForCarrier waits until the node's end of a veth pair reports that the
+// link is up, or until the time is over. The link is up once both ends are;
+// the bridge forwards on the port from that moment.
+func waitForCarrier(hostName string, limit time.Duration) {
+	deadline := time.Now().Add(limit)
+	for time.Now().Before(deadline) {
+		if l, err := netlink.LinkByName(hostName); err == nil && l.Attrs().OperState == netlink.OperUp {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
