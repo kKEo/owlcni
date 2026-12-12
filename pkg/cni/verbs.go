@@ -423,21 +423,36 @@ func asError(e *types.Error) error {
 	return e
 }
 
-// podName reads "namespace/name" from CNI_ARGS, where Kubernetes runtimes put
-// it as K8S_POD_NAMESPACE=...;K8S_POD_NAME=... It returns "" for other runtimes.
-func podName(cniArgs string) string {
-	var ns, name string
+// Pod is what a Kubernetes runtime tells the plugin about the pod, in
+// CNI_ARGS: K8S_POD_NAMESPACE=...;K8S_POD_NAME=...;K8S_POD_UID=...
+type Pod struct {
+	Namespace, Name, UID string
+}
+
+// PodFromArgs reads the pod from CNI_ARGS. Other runtimes do not send these
+// keys; the fields are then empty.
+func PodFromArgs(cniArgs string) Pod {
+	var p Pod
 	for _, kv := range strings.Split(cniArgs, ";") {
 		k, v, _ := strings.Cut(kv, "=")
 		switch k {
 		case "K8S_POD_NAMESPACE":
-			ns = v
+			p.Namespace = v
 		case "K8S_POD_NAME":
-			name = v
+			p.Name = v
+		case "K8S_POD_UID":
+			p.UID = v
 		}
 	}
-	if name == "" {
+	return p
+}
+
+// podName returns "namespace/name" of the pod in CNI_ARGS, or "" when the
+// runtime did not name one.
+func podName(cniArgs string) string {
+	p := PodFromArgs(cniArgs)
+	if p.Name == "" {
 		return ""
 	}
-	return ns + "/" + name
+	return p.Namespace + "/" + p.Name
 }

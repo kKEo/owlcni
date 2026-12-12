@@ -126,3 +126,45 @@ func ParseConfig(stdin []byte) (*NetConf, *types.Error) {
 	}
 	return conf, nil
 }
+
+// Conflist returns the content of /etc/cni/net.d/10-owlcni.conflist for a
+// node: a network named NetworkName with OwlCNI as its only plugin. The
+// agent writes it once it is ready to serve; that file appearing is what
+// makes the runtime report the node's network as ready.
+func Conflist(plugin NetConf) ([]byte, error) {
+	// The entry is written out field by field: NetConf embeds the library's
+	// PluginConf, whose own JSON encoder would leave OwlCNI's keys out.
+	type entry struct {
+		Type        string `json:"type"`
+		AgentSocket string `json:"agentSocket,omitempty"`
+		Subnet      string `json:"subnet,omitempty"`
+		Bridge      string `json:"bridge,omitempty"`
+		MTU         int    `json:"mtu,omitempty"`
+		DataDir     string `json:"dataDir,omitempty"`
+		LogFile     string `json:"logFile,omitempty"`
+		OTLP        string `json:"otlpEndpoint,omitempty"`
+		EventFile   string `json:"eventFile,omitempty"`
+		FailStep    string `json:"failStep,omitempty"`
+	}
+	list := struct {
+		CNIVersion string  `json:"cniVersion"`
+		Name       string  `json:"name"`
+		Plugins    []entry `json:"plugins"`
+	}{SpecVersion, NetworkName, []entry{{
+		Type:        PluginType,
+		AgentSocket: plugin.AgentSocket,
+		Subnet:      plugin.Subnet,
+		Bridge:      plugin.Bridge,
+		MTU:         plugin.MTU,
+		DataDir:     plugin.DataDir,
+		LogFile:     plugin.LogFile,
+		OTLP:        plugin.OTLPEndpoint,
+		EventFile:   plugin.EventFile,
+		FailStep:    plugin.FailStep,
+	}}}
+	data, err := json.MarshalIndent(list, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
+}
