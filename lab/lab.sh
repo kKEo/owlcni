@@ -131,19 +131,32 @@ cluster_cidr() {
 
 # Write the agent's settings and (re)start the agent on every node.
 # The trace endpoint is the lab's Jaeger when 'make lab-observe' has started
-# one; OWLCNI_FAIL_STEP names a step that fails on purpose.
+# one; OWLCNI_FAIL_STEP names a step that fails on purpose; OWLCNI_ROUTING
+# picks the routing module (static or vxlan).
 configure() {
   need kubectl
-  local otlp fail cidr
+  local otlp fail cidr routing
   otlp="$(otlp_endpoint)"
   fail="${OWLCNI_FAIL_STEP:-}"
   cidr="$(cluster_cidr)"
+  # The routing module: what OWLCNI_ROUTING says, else what the lab runs
+  # now, else static. So 'make lab-observe' does not switch it back.
+  routing="${OWLCNI_ROUTING:-}"
+  if [[ -z "${routing}" ]]; then
+    routing="$(kubectl --context "${CTX}" -n owlcni-system get configmap owlcni-config -o jsonpath='{.data.routing}' 2>/dev/null || true)"
+  fi
+  routing="${routing:-static}"
+  case "${routing}" in
+    static|vxlan) ;;
+    *) echo "lab: unknown routing module '${routing}': use ROUTING=static or ROUTING=vxlan" >&2; exit 2 ;;
+  esac
+  echo "lab: routing module: ${routing}"
   if [[ -n "${otlp}" ]]; then echo "lab: traces go to ${otlp}"; else echo "lab: no Jaeger in the lab, traces are not exported (see 'make lab-observe')"; fi
   if [[ -n "${fail}" ]]; then echo "lab: FAULT SWITCH ON: step '${fail}' will fail on every node. Run 'make lab-install' without FAIL_STEP to switch it off."; fi
 
   kubectl --context "${CTX}" create namespace owlcni-system --dry-run=client -o yaml | kubectl --context "${CTX}" apply -f - >/dev/null
   kubectl --context "${CTX}" -n owlcni-system create configmap owlcni-config \
-    --from-literal=clusterCIDR="${cidr}" --from-literal=otlpEndpoint="${otlp}" --from-literal=failStep="${fail}" \
+    --from-literal=clusterCIDR="${cidr}" --from-literal=otlpEndpoint="${otlp}" --from-literal=failStep="${fail}" --from-literal=routing="${routing}" \
     --dry-run=client -o yaml | kubectl --context "${CTX}" apply -f - >/dev/null
   kubectl --context "${CTX}" apply -f "${ROOT}/deploy/owlcni.yaml" >/dev/null
   # The image tag and the ConfigMap's name stay the same, so Kubernetes sees
@@ -277,6 +290,10 @@ state() {
     ${CT} exec "${node}" sh -c 'ip -br addr show owl0 2>/dev/null; ip -br link show master owl0 2>/dev/null' || true
     echo "-- routes to other nodes (ip route show proto 158)"
     ${CT} exec "${node}" ip route show proto 158 || true
+    if ${CT} exec "${node}" ip link show owlvx0 >/dev/null 2>&1; then
+      echo "-- tunnel owlvx0: the interface, who has each tunnel end (ip neigh), and on which node (bridge fdb)"
+      ${CT} exec "${node}" sh -c 'ip -d -br link show owlvx0; ip -br addr show owlvx0; ip neigh show dev owlvx0; bridge fdb show dev owlvx0 | grep dst' || true
+    fi
   done
 }
 
@@ -295,6 +312,7 @@ case "${1:-}" in
   reset) down; up ;;
   status) status ;;
   install) install ;;
+  configure) configure ;;
   image) image ;;
   logs) logs "${2:-}" ;;
   uninstall) uninstall ;;
@@ -302,5 +320,5 @@ case "${1:-}" in
   calls) calls "${2:-}" ;;
   events) events "${2:-}" ;;
   state) state "${2:-}" ;;
-  *) echo "usage: $0 up|down|reset|status|install|image|uninstall|observe|logs [node]|calls [node]|events [node]|state [node]|exec <node> <command...>" >&2; exit 2 ;;
+  *) echo "usage: $0 up|down|reset|status|install|configure|image|uninstall|observe|logs [node]|calls [node]|events [node]|state [node]|exec <node> <command...>" >&2; exit 2 ;;
 esac

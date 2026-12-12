@@ -99,6 +99,10 @@ spec:
             - name: OWLCNI_OTLP_ENDPOINT
               valueFrom:
                 configMapKeyRef: {name: owlcni-config, key: otlpEndpoint, optional: true}
+            # How pods reach other nodes: static (default) or vxlan.
+            - name: OWLCNI_ROUTING
+              valueFrom:
+                configMapKeyRef: {name: owlcni-config, key: routing, optional: true}
             # Lab switch: the step with this name fails on purpose.
             - name: OWLCNI_FAIL_STEP
               valueFrom:

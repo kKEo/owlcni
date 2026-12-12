@@ -27,6 +27,8 @@ const Port = 9477
 // Routes are the routes to the other nodes' pods: Wanted from the cluster's
 // node list, Installed from the kernel. They should match.
 type Routes struct {
+	// Module is the routing module the node runs: "static" or "vxlan".
+	Module    string            `json:"module,omitempty"`
 	Wanted    []route.NodeRoute `json:"wanted"`
 	Installed []route.NodeRoute `json:"installed"`
 }

@@ -304,14 +304,14 @@ func TestStateAPI(t *testing.T) {
 
 func TestWaitForPodCIDR(t *testing.T) {
 	client := fake.NewClientset(node("worker", "10.244.1.0/24", "172.18.0.3"), node("bare", "", "172.18.0.9"))
-	got, err := waitForPodCIDR(context.Background(), client, "worker", time.Second)
-	if err != nil || got != "10.244.1.0/24" {
-		t.Errorf("worker: %q, %v", got, err)
+	got, ip, err := waitForPodCIDR(context.Background(), client, "worker", time.Second)
+	if err != nil || got != "10.244.1.0/24" || ip != "172.18.0.3" {
+		t.Errorf("worker: %q, %q, %v", got, ip, err)
 	}
-	if _, err := waitForPodCIDR(context.Background(), client, "bare", 0); err == nil || !strings.Contains(err.Error(), "podCIDR") {
+	if _, _, err := waitForPodCIDR(context.Background(), client, "bare", 0); err == nil || !strings.Contains(err.Error(), "podCIDR") {
 		t.Errorf("a node without a pod range: err = %v; want one that names .spec.podCIDR", err)
 	}
-	if _, err := waitForPodCIDR(context.Background(), client, "nope", 0); err == nil || !strings.Contains(err.Error(), "OWLCNI_NODE_NAME") {
+	if _, _, err := waitForPodCIDR(context.Background(), client, "nope", 0); err == nil || !strings.Contains(err.Error(), "OWLCNI_NODE_NAME") {
 		t.Errorf("an unknown node: err = %v; want one that names OWLCNI_NODE_NAME", err)
 	}
 }

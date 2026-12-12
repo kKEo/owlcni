@@ -29,6 +29,7 @@ const DefaultEventLimit = 200
 // internal/api.
 type stateServer struct {
 	node, version, podCIDR, bridge string
+	routing                        string
 	alloc                          ipam.Allocator
 	records                        iface.Records
 	router                         route.Router
@@ -54,6 +55,7 @@ func (s *stateServer) setWanted(r []route.NodeRoute) {
 func (s *stateServer) routes(ctx context.Context) (api.Routes, error) {
 	var r api.Routes
 	var err error
+	r.Module = s.routing
 	r.Installed, err = s.router.List(ctx)
 	s.mu.Lock()
 	r.Wanted = s.wanted

@@ -48,6 +48,10 @@ type Options struct {
 	OTLPEndpoint string
 	// FailStep is the lab's fault switch: the step with this name fails.
 	FailStep string
+	// Routing picks how pods reach other nodes: RoutingStatic (one plain
+	// route per node; all nodes must share one L2 segment) or RoutingVXLAN
+	// (a tunnel; works across routers, costs 50 bytes per packet).
+	Routing string
 	// HTTPAddr is where /metrics, /healthz and /state are served.
 	HTTPAddr string
 	// RouteResync is how often the routes are compared with the cluster
@@ -56,6 +60,12 @@ type Options struct {
 	// PodCIDRWait is how long to wait for the node to get its pod range.
 	PodCIDRWait time.Duration
 }
+
+// The routing modules an agent can run.
+const (
+	RoutingStatic = "static"
+	RoutingVXLAN  = "vxlan"
+)
 
 // Run is the agent. It returns when ctx ends or when something it cannot
 // work without fails; the error says what to do.
@@ -77,7 +87,13 @@ func Run(ctx context.Context, client kubernetes.Interface, o Options) error {
 
 	// 1. The node's own pod range. Kubernetes assigns it (.spec.podCIDR)
 	// shortly after the node registers.
-	podCIDR, err := waitForPodCIDR(ctx, client, o.Node, o.PodCIDRWait)
+	if o.Routing == "" {
+		o.Routing = RoutingStatic
+	}
+	if o.Routing != RoutingStatic && o.Routing != RoutingVXLAN {
+		return fmt.Errorf("unknown routing module %q: set OWLCNI_ROUTING to %q or %q", o.Routing, RoutingStatic, RoutingVXLAN)
+	}
+	podCIDR, nodeIP, err := waitForPodCIDR(ctx, client, o.Node, o.PodCIDRWait)
 	if err != nil {
 		return err
 	}
@@ -89,7 +105,7 @@ func Run(ctx context.Context, client kubernetes.Interface, o Options) error {
 	if err != nil {
 		return fmt.Errorf("the pod range %s of node %s cannot be used: %w", podCIDR, o.Node, err)
 	}
-	slog.Info("node", "name", o.Node, "podCIDR", podCIDR)
+	slog.Info("node", "name", o.Node, "podCIDR", podCIDR, "address", nodeIP, "routing", o.Routing)
 
 	// 2. The node itself: forwarding and address translation.
 	if err := setUpNode(ctx, rec, o); err != nil {
@@ -117,18 +133,20 @@ func Run(ctx context.Context, client kubernetes.Interface, o Options) error {
 	slog.Info("serving CNI calls", "socket", o.Socket)
 
 	// 5. Routes to the other nodes, kept in step with the cluster.
-	router := route.NewStatic()
-	router.Recorder = rec
+	router, mtu, err := newRouter(ctx, rec, o, podCIDR, nodeIP)
+	if err != nil {
+		return err
+	}
 	conf := cni.NetConf{
 		AgentSocket: o.Socket,
 		Subnet:      podCIDR,
 		Bridge:      o.Bridge,
-		MTU:         o.MTU,
+		MTU:         mtu,
 		DataDir:     o.DataDir,
 		FailStep:    o.FailStep,
 	}
 	state := &stateServer{
-		node: o.Node, version: o.Version, podCIDR: podCIDR, bridge: o.Bridge,
+		node: o.Node, version: o.Version, podCIDR: podCIDR, bridge: o.Bridge, routing: o.Routing,
 		alloc: alloc, records: iface.Records{Dir: o.DataDir + "/ifaces"}, router: router, metrics: metrics,
 		eventLog: o.EventLog, inspect: iface.New(o.DataDir + "/ifaces").Inspect, conf: conf,
 	}
@@ -202,14 +220,48 @@ func setUpNode(ctx context.Context, rec *observe.Recorder, o Options) error {
 	return err
 }
 
-// waitForPodCIDR reads the pod range Kubernetes gave this node.
-func waitForPodCIDR(ctx context.Context, client kubernetes.Interface, node string, wait time.Duration) (string, error) {
+// newRouter builds the routing module the options ask for, and returns the
+// MTU the pods must get with it (0 means the default).
+func newRouter(ctx context.Context, rec *observe.Recorder, o Options, podCIDR, nodeIP string) (route.Router, int, error) {
+	if o.Routing == RoutingVXLAN {
+		if nodeIP == "" {
+			return nil, 0, fmt.Errorf("node %s has no InternalIP in its status, which the VXLAN tunnel needs as its local address: look at `kubectl get node %s -o wide`, or use OWLCNI_ROUTING=%s", o.Node, o.Node, RoutingStatic)
+		}
+		vx := route.NewVXLAN(route.VXLANConfig{NodeIP: nodeIP, PodCIDR: podCIDR})
+		vx.Recorder = rec
+		mtu := o.MTU
+		if mtu == 0 {
+			// A tunnelled packet is 50 bytes longer than what the pod
+			// sent, and must still fit through the node's interface.
+			_, uplinkMTU, err := route.Uplink(nodeIP)
+			if err != nil {
+				return nil, 0, fmt.Errorf("the VXLAN module could not find this node's interface: %w", err)
+			}
+			mtu = uplinkMTU - route.VXLANOverhead
+		}
+		return vx, mtu, nil
+	}
+	// A node that ran VXLAN before keeps nothing of the tunnel.
+	taskCtx, end := rec.StartTask(ctx, "ROUTES")
+	err := route.RemoveVXLANDevice(taskCtx, rec)
+	end(err)
+	if err != nil {
+		return nil, 0, fmt.Errorf("could not remove the tunnel interface %s that an earlier run with OWLCNI_ROUTING=%s left: delete it with `ip link del %s` on the node: %w", route.VXLANDevice, RoutingVXLAN, route.VXLANDevice, err)
+	}
+	st := route.NewStatic()
+	st.Recorder = rec
+	return st, o.MTU, nil
+}
+
+// waitForPodCIDR reads the pod range Kubernetes gave this node, and the
+// node's address (which may be empty).
+func waitForPodCIDR(ctx context.Context, client kubernetes.Interface, node string, wait time.Duration) (podCIDR, nodeIP string, err error) {
 	deadline := time.Now().Add(wait)
 	var lastErr error
 	for {
 		n, err := client.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
 		if err == nil && n.Spec.PodCIDR != "" {
-			return n.Spec.PodCIDR, nil
+			return n.Spec.PodCIDR, internalIP(n), nil
 		}
 		lastErr = err
 		if time.Now().After(deadline) {
@@ -217,12 +269,12 @@ func waitForPodCIDR(ctx context.Context, client kubernetes.Interface, node strin
 		}
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return "", "", ctx.Err()
 		case <-time.After(2 * time.Second):
 		}
 	}
 	if lastErr != nil {
-		return "", fmt.Errorf("could not read node %q from the API server: check that OWLCNI_NODE_NAME is the node's name, that kube-proxy runs on this node, and that the agent's ServiceAccount may get nodes (deploy/owlcni.yaml): %w", node, lastErr)
+		return "", "", fmt.Errorf("could not read node %q from the API server: check that OWLCNI_NODE_NAME is the node's name, that kube-proxy runs on this node, and that the agent's ServiceAccount may get nodes (deploy/owlcni.yaml): %w", node, lastErr)
 	}
-	return "", fmt.Errorf("node %q has no pod range (.spec.podCIDR) after %s: the controller manager must run with --allocate-node-cidrs=true and a --cluster-cidr; in kind, set networking.podSubnet in the cluster config", node, wait)
+	return "", "", fmt.Errorf("node %q has no pod range (.spec.podCIDR) after %s: the controller manager must run with --allocate-node-cidrs=true and a --cluster-cidr; in kind, set networking.podSubnet in the cluster config", node, wait)
 }

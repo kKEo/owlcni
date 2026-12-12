@@ -49,6 +49,15 @@ func renderSteps(w io.Writer, steps []observe.Event) {
 	_ = tw.Flush()
 }
 
+// hop says how a packet gets to the other node: "via" it as the next router
+// (static routes), or wrapped in UDP "to" it (VXLAN).
+func hop(r api.Routes) string {
+	if r.Module == "vxlan" {
+		return "tunnel to"
+	}
+	return "via"
+}
+
 // renderRoutes prints a node's routes to the other nodes, with a mark for
 // each that is wanted but missing from the kernel, or the other way round.
 func renderRoutes(tw io.Writer, prefix string, r api.Routes) (problems int) {
@@ -65,18 +74,28 @@ func renderRoutes(tw io.Writer, prefix string, r api.Routes) (problems int) {
 			state = "MISSING from the kernel"
 			problems++
 		case via != want.Via:
-			state = "WRONG: the kernel has via " + via
+			state = "WRONG: the kernel has " + hop(r) + " " + via
 			problems++
 		}
-		fmt.Fprintf(tw, "%s%s\tvia %s\t%s\t%s\n", prefix, want.PodCIDR, want.Via, want.Node, state)
+		fmt.Fprintf(tw, "%s%s\t%s %s\t%s\t%s\n", prefix, want.PodCIDR, hop(r), want.Via, want.Node, state)
 	}
 	for _, i := range r.Installed {
 		if !wanted[i.PodCIDR] {
-			fmt.Fprintf(tw, "%s%s\tvia %s\t\tSTALE: no node has this pod range\n", prefix, i.PodCIDR, i.Via)
+			fmt.Fprintf(tw, "%s%s\t%s %s\t\tSTALE: no node has this pod range\n", prefix, i.PodCIDR, hop(r), i.Via)
 			problems++
 		}
 	}
 	return problems
+}
+
+func moduleNote(r api.Routes) string {
+	switch r.Module {
+	case "vxlan":
+		return " (vxlan: packets are wrapped in UDP and sent to the other node)"
+	case "static":
+		return " (static: the other node is the next hop)"
+	}
+	return ""
 }
 
 // RenderExplain prints a pod's network story.
@@ -120,7 +139,7 @@ func RenderExplain(w io.Writer, r api.PodReport, jaegerURL string) {
 		fmt.Fprintf(w, "  %s and %s are the two ends of one veth pair; namespace %s\n", a.Pod.Name, a.Host.Name, a.Netns)
 	}
 
-	fmt.Fprintf(w, "\nRoutes from %s to pods on other nodes\n", r.Node)
+	fmt.Fprintf(w, "\nRoutes from %s to pods on other nodes%s\n", r.Node, moduleNote(r.Routes))
 	tw := table(w)
 	renderRoutes(tw, "  ", r.Routes)
 	_ = tw.Flush()
@@ -236,9 +255,13 @@ func renderErrors(w io.Writer, st api.State) {
 // returns how many do not match what the cluster needs.
 func RenderRoutes(w io.Writer, states []api.State) (problems int) {
 	tw := table(w)
-	fmt.Fprintln(tw, "NODE\tPOD RANGE\tNEXT HOP\tOF NODE\tSTATE")
+	fmt.Fprintln(tw, "NODE\tMODULE\tPOD RANGE\tNEXT HOP\tOF NODE\tSTATE")
 	for _, st := range states {
-		problems += renderRoutes(tw, st.Node+"\t", st.Routes)
+		module := st.Routes.Module
+		if module == "" {
+			module = "?"
+		}
+		problems += renderRoutes(tw, st.Node+"\t"+module+"\t", st.Routes)
 	}
 	_ = tw.Flush()
 	for _, st := range states {

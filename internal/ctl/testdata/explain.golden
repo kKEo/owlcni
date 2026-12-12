@@ -11,7 +11,7 @@ Interfaces
   bridge        owl0             0a:58:0a:f4:01:01   the pods' gateway, MTU 1500
   eth0 and owl1a2b3c4d5e6 are the two ends of one veth pair; namespace /var/run/netns/cni-04e258b9
 
-Routes from owlcni-worker to pods on other nodes
+Routes from owlcni-worker to pods on other nodes (static: the other node is the next hop)
   10.244.0.0/24   via 10.89.0.2   owlcni-control-plane   installed
   10.244.2.0/24   via 10.89.0.3   owlcni-worker2         installed
 

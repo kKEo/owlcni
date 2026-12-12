@@ -58,6 +58,7 @@ func main() {
 	flag.StringVar(&o.Bridge, "bridge", env("OWLCNI_BRIDGE", iface.DefaultBridge), "name of the node bridge [OWLCNI_BRIDGE]")
 	flag.IntVar(&o.MTU, "mtu", mtu, "MTU of the bridge and the pods' interfaces, 0 for the default [OWLCNI_MTU]")
 	flag.StringVar(&o.ClusterCIDR, "cluster-cidr", env("OWLCNI_CLUSTER_CIDR", ""), "pod range of the whole cluster, for example 10.244.0.0/16 [OWLCNI_CLUSTER_CIDR]")
+	flag.StringVar(&o.Routing, "routing", env("OWLCNI_ROUTING", daemon.RoutingStatic), "how pods reach other nodes: static (plain routes) or vxlan (a tunnel) [OWLCNI_ROUTING]")
 	flag.StringVar(&o.OTLPEndpoint, "otlp-endpoint", env("OWLCNI_OTLP_ENDPOINT", ""), "OTLP/HTTP trace collector, for example http://172.18.0.2:4318; empty for none [OWLCNI_OTLP_ENDPOINT]")
 	flag.StringVar(&o.FailStep, "fail-step", env("OWLCNI_FAIL_STEP", ""), "lab switch: the step with this name fails on purpose [OWLCNI_FAIL_STEP]")
 	flag.StringVar(&o.HTTPAddr, "http-addr", env("OWLCNI_HTTP_ADDR", ":9477"), "address for /metrics, /healthz and /state [OWLCNI_HTTP_ADDR]")

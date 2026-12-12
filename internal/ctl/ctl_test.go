@@ -91,6 +91,7 @@ func report() api.PodReport {
 		},
 		Differences: []string{},
 		Routes: api.Routes{
+			Module: "static",
 			Wanted: []route.NodeRoute{
 				{Node: "owlcni-control-plane", PodCIDR: "10.244.0.0/24", Via: "10.89.0.2"},
 				{Node: "owlcni-worker2", PodCIDR: "10.244.2.0/24", Via: "10.89.0.3"},
@@ -131,6 +132,7 @@ func cluster() *fakeCluster {
 		{IP: net.ParseIP("10.244.1.2"), ContainerID: "8cad11049a8a7a878740b10bcdd6bb67", IfName: "eth0", Pod: "shop/web-1", Time: when},
 		{IP: net.ParseIP("10.244.1.3"), ContainerID: "c2", IfName: "eth0", Pod: "shop/web-2", Time: when.Add(time.Minute)},
 	}, api.Routes{
+		Module:    "static",
 		Wanted:    []route.NodeRoute{{Node: "owlcni-worker2", PodCIDR: "10.244.2.0/24", Via: "10.89.0.3"}},
 		Installed: []route.NodeRoute{{PodCIDR: "10.244.2.0/24", Via: "10.89.0.3"}},
 	})
@@ -139,6 +141,7 @@ func cluster() *fakeCluster {
 	worker2 := state("owlcni-worker2", "10.244.2.0/24", []ipam.Lease{
 		{IP: net.ParseIP("10.244.2.2"), ContainerID: "c3", IfName: "eth0", Pod: "kube-system/coredns-559f6c778d-qzl9v", Time: when},
 	}, api.Routes{
+		Module: "vxlan",
 		Wanted: []route.NodeRoute{{Node: "owlcni-worker", PodCIDR: "10.244.1.0/24", Via: "10.89.0.4"}},
 	})
 	later := steps("ok")[:1]
