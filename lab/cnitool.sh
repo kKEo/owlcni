@@ -52,6 +52,14 @@ NSPATH="/var/run/netns/${NS}"
 
 fail() { echo "FAILED: $*" >&2; exit 1; }
 
+echo "== ADD as a dry run (OWLCNI_EXPLAIN=1): every step is reported, nothing is built"
+OWLCNI_EXPLAIN=1 OWLCNI_EVENT_LOG="${WORK}/dry-run.jsonl" "${cnitool}" add owlcni "${NSPATH}" >/dev/null
+sed -e 's/.*"step":"\([^"]*\)".*"result":"\([^"]*\)".*/  \1: \2/' "${WORK}/dry-run.jsonl"
+grep -q '"result":"dry-run"' "${WORK}/dry-run.jsonl" || fail "the dry run recorded no steps"
+ip link show "${BRIDGE}" >/dev/null 2>&1 && fail "the dry run created bridge ${BRIDGE}"
+ip -n "${NS}" link show eth0 >/dev/null 2>&1 && fail "the dry run created eth0 in the namespace"
+[[ -z "$(ls "${WORK}/data/ipam" 2>/dev/null | grep -v '^\.lock$' || true)" ]] || fail "the dry run took a lease"
+
 echo "== ADD"
 "${cnitool}" add owlcni "${NSPATH}"
 echo
