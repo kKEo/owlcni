@@ -4,11 +4,12 @@ OwlCNI is a Kubernetes CNI plugin built for learning. Every action it takes on
 a node can be seen, traced back to the pod that caused it, and explained.
 Clarity comes first; performance and feature breadth come second.
 
-> **Status: Milestone 6, alternative dataplanes.** Pods reach pods on any
-> node over one of two routing modules, plain routes or a VXLAN tunnel, and the
-> same tests pass on both. Every step OwlCNI takes is a span in a trace and a
-> line in an event log, and `owlctl` explains a pod's network. What is left is
-> the full set of guides. See the [milestones](#milestones).
+> **Status: Milestone 7, curriculum. All milestones are done.** Pods reach
+> pods on any node over plain routes or a VXLAN tunnel, every step OwlCNI takes
+> is a span in a trace and a line in an event log, `owlctl` explains a pod's
+> network, and seven guides walk through all of it. Two optional parts were
+> left out: network policy and an eBPF packet tracer. See the
+> [milestones](#milestones).
 
 ## Prerequisites
 
@@ -19,10 +20,16 @@ Clarity comes first; performance and feature breadth come second.
   connection by itself; give the machine 4 GB of memory or more. Docker works
   as well: put `CONTAINER_TOOL=docker` in front of the `make` commands
 - [golangci-lint](https://golangci-lint.run/) v2 for `make lint`
+- [jq](https://jqlang.org/) for readable call logs and for two commands in the guides
 
 ## Quick start
 
+The fastest way in is `make demo`: the whole story on a fresh lab, chapter by
+chapter. To learn it properly, follow the [guides](lab/guides/README.md) from
+guide 0.
+
 ```sh
+make demo         # a fresh lab and the whole story, about five minutes
 make build        # bin/owlcni, bin/owlcni-agent, bin/owlctl
 make test         # unit tests, no root needed
 make test-netns   # tests with real bridges and namespaces, in a privileged container
@@ -38,6 +45,7 @@ make lab-events   # every step OwlCNI took, with the state before and after
 make lab-logs     # what the agents logged
 make test-e2e     # pods across nodes, Services, cleanup and traces, tested on the lab
 bin/owlctl help   # explain a pod, list leases, routes and events, dry-run an ADD
+make test-guides  # run the commands of every guide on a fresh lab
 make lab-down     # delete the cluster
 ```
 
@@ -77,6 +85,7 @@ kubectl --context kind-owlcni describe node owlcni-worker | grep -A3 Taints
 
 The nodes still get a PodCIDR (`10.244.x.0/24`) from the controller manager,
 because the cluster has `podSubnet: 10.244.0.0/16`. OwlCNI's IPAM will use it.
+[lab/guides/00-foundations.md](lab/guides/00-foundations.md) walks through it.
 
 ## Lab: installing OwlCNI and reading the conversation
 
@@ -183,7 +192,7 @@ pkg/route/         routes to other nodes (static or vxlan), forwarding, NAT rule
 pkg/observe/       traces, events, metrics: shared by all modules
 pkg/policy/        optional, not built
 deploy/            DaemonSet, RBAC, CNI config, Jaeger and Prometheus manifests
-lab/               kind config, scripts, guides per milestone
+lab/               kind config, scripts, the demo, guides per milestone
 test/e2e/          tests that run against the lab cluster
 docs/design/       one short design note per module
 ```
@@ -200,8 +209,8 @@ Start with [docs/design/README.md](docs/design/README.md).
 | 3 | Observability core | Every pod has a trace with a span per step; failures show as failed spans |
 | 4 | Agent and multi-node | Pods on different nodes talk; `STATUS` is not ready until the agent is up |
 | 5 | owlctl and the packet path | `owlctl explain pod/web-1` prints the full story with trace links |
-| 6 | **Alternative dataplanes** (this tree) | The same tests pass on static routes and VXLAN |
-| 7 | Curriculum | Someone new can follow the guides from Milestone 0 to 6 alone |
+| 6 | Alternative dataplanes | The same tests pass on static routes and VXLAN |
+| 7 | **Curriculum** (this tree) | Someone new can follow the guides from Milestone 0 to 6 alone |
 
 ## Licence
 
