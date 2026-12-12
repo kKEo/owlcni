@@ -120,6 +120,25 @@ func (r *Recorder) StartCall(ctx context.Context, call Call) (context.Context, f
 	}
 }
 
+// StartTask opens the root span of work that no CNI call asked for, such as
+// the agent syncing routes after a node joined. Steps that get the returned
+// context become its children, and their events carry name where a CNI call
+// has its verb.
+func (r *Recorder) StartTask(ctx context.Context, name string) (context.Context, func(err error)) {
+	ctx = context.WithValue(ctx, callKey{}, Call{Verb: name})
+	if r == nil {
+		return ctx, func(error) {}
+	}
+	ctx, span := r.tracer.Start(ctx, name, trace.WithNewRoot())
+	return ctx, func(err error) {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+		}
+		span.End()
+	}
+}
+
 // TraceID returns the ID of the trace the context belongs to, or "".
 func TraceID(ctx context.Context) string {
 	sc := trace.SpanContextFromContext(ctx)
