@@ -13,6 +13,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
+	"github.com/kKEo/owlcni/pkg/agent"
 	"github.com/kKEo/owlcni/pkg/iface"
 	"github.com/kKEo/owlcni/pkg/observe"
 )
@@ -67,6 +68,14 @@ func (f *fakePlumber) Inspect(_ context.Context, containerID, ifName, _ string) 
 		f.tamper(st)
 	}
 	return st, nil
+}
+
+func (f *fakePlumber) Attachments() ([]*iface.Attachment, error) {
+	var out []*iface.Attachment
+	for _, a := range f.attached {
+		out = append(out, a)
+	}
+	return out, nil
 }
 
 func (f *fakePlumber) Record(containerID, ifName string) (*iface.Attachment, error) {
@@ -268,6 +277,163 @@ func TestSubnetIsRequired(t *testing.T) {
 	bad := `{"cniVersion":"1.1.0","name":"owlcni","type":"owlcni","subnet":"not-a-range"}`
 	if code := errorCode(t, runPlugin(t, "STATUS", bad)); code != 7 {
 		t.Errorf("unparsable subnet: code = %v, want 7", code)
+	}
+}
+
+func TestGCRemovesWhatIsNotOnTheList(t *testing.T) {
+	n := newNode(t)
+	cfg := n.conf("1.1.0", "10.244.1.0/24", "")
+	for _, id := range []string{"alive", "gone-1", "gone-2"} {
+		if c := runPluginAs(t, id, "ADD", cfg); c.exit != 0 {
+			t.Fatalf("ADD %s: %s", id, c.stdout)
+		}
+	}
+	// A record without a lease: an ADD that died half-way.
+	n.fake.attached[iface.HostVethName("orphan", "eth0")] = &iface.Attachment{ContainerID: "orphan", IfName: "eth0"}
+
+	for _, key := range []string{"cni.dev/valid-attachments", "cni.dev/attachments"} {
+		c := runPlugin(t, "GC", n.conf("1.1.0", "10.244.1.0/24", `,"`+key+`":[{"containerID":"alive","ifname":"eth0"}]`))
+		if c.exit != 0 {
+			t.Fatalf("GC: %s", c.stdout)
+		}
+		if l := n.leases(t); len(l) != 1 || l[0] != "10.244.1.2" {
+			t.Errorf("leases after GC = %v; want only the one of the living pod", l)
+		}
+		if _, ok := n.fake.attached[iface.HostVethName("alive", "eth0")]; !ok || len(n.fake.attached) != 1 {
+			t.Errorf("attachments after GC = %v; want only the living pod's", n.fake.attached)
+		}
+	}
+}
+
+func TestGCWithoutAListRemovesNothing(t *testing.T) {
+	n := newNode(t)
+	cfg := n.conf("1.1.0", "10.244.1.0/24", "")
+	if c := runPlugin(t, "ADD", cfg); c.exit != 0 {
+		t.Fatalf("ADD: %s", c.stdout)
+	}
+	if c := runPlugin(t, "GC", cfg); c.exit != 0 {
+		t.Fatalf("GC: %s", c.stdout)
+	}
+	if l := n.leases(t); len(l) != 1 {
+		t.Errorf("leases = %v; a GC request without the list must not touch them", l)
+	}
+	// An empty list is a list: no pod is alive.
+	if c := runPlugin(t, "GC", n.conf("1.1.0", "10.244.1.0/24", `,"cni.dev/valid-attachments":[]`)); c.exit != 0 {
+		t.Fatalf("GC: %s", c.stdout)
+	}
+	if l := n.leases(t); len(l) != 0 {
+		t.Errorf("leases = %v; an empty list means that no pod is alive", l)
+	}
+}
+
+// startAgent serves a Handler on a socket, like owlcni-agent does, and
+// returns the config key that sends the plugin there.
+func startAgent(t *testing.T, h *Handler) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "owl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(dir, "agent.sock")
+	l, err := agent.Listen(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- agent.Serve(ctx, l, h) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("the agent's server stopped with %v", err)
+		}
+		_ = os.RemoveAll(dir)
+	})
+	return `,"agentSocket":"` + socket + `"`
+}
+
+func TestThePluginHandsCallsToTheAgent(t *testing.T) {
+	n := newNode(t)
+	sink := &observe.MemorySink{}
+	spans := tracetest.NewSpanRecorder()
+	rec, err := observe.New(context.Background(), observe.Config{
+		Sink: sink, Metrics: observe.NewMetrics(),
+		TracerOptions: []sdktrace.TracerProviderOption{sdktrace.WithSpanProcessor(spans)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := n.conf("1.0.0", "10.244.1.0/24", startAgent(t, &Handler{Recorder: rec}))
+
+	add := runPlugin(t, "ADD", cfg)
+	if add.exit != 0 {
+		t.Fatalf("ADD: %s", add.stdout)
+	}
+	var got addResult
+	if err := json.Unmarshal([]byte(add.stdout), &got); err != nil || got.CNIVersion != "1.0.0" || got.IPs[0].Address != "10.244.1.2/24" {
+		t.Fatalf("result = %s (%v)", add.stdout, err)
+	}
+	// The agent recorded the steps, not the plugin: the plugin's own event
+	// log stays empty and the agent's sink has them.
+	if len(add.events) != 0 {
+		t.Errorf("the plugin wrote %d events itself", len(add.events))
+	}
+	events := sink.Events()
+	if len(events) != 1 || events[0].Step != "ipam.allocate" || events[0].Pod != "default/web-1" {
+		t.Fatalf("agent events = %+v", events)
+	}
+	if add.record.TraceID == "" || add.record.TraceID != events[0].TraceID {
+		t.Errorf("call log trace %q, agent trace %q: the plugin must log the agent's trace", add.record.TraceID, events[0].TraceID)
+	}
+
+	// A CNI error crosses the socket with its code and message.
+	if code := errorCode(t, runPlugin(t, "ADD", cfg)); code != float64(ErrInterfaceExists) {
+		t.Errorf("second ADD: code = %v, want %d", code, ErrInterfaceExists)
+	}
+	// The fault switch works per call, with one recorder for all calls.
+	fail := runPluginAs(t, "other", "ADD", n.conf("1.1.0", "10.244.1.0/24", `,"failStep":"ipam.allocate"`+startAgent(t, &Handler{Recorder: rec})))
+	if fail.exit == 0 || !strings.Contains(fail.stdout, "failStep") {
+		t.Errorf("failStep through the agent: exit = %d, stdout = %s", fail.exit, fail.stdout)
+	}
+	if c := runPlugin(t, "DEL", cfg); c.exit != 0 {
+		t.Fatalf("DEL: %s", c.stdout)
+	}
+	if l := n.leases(t); len(l) != 0 {
+		t.Errorf("leases left: %v", l)
+	}
+}
+
+func TestACallJoinsTheCallersTrace(t *testing.T) {
+	n := newNode(t)
+	sink := &observe.MemorySink{}
+	rec, err := observe.New(context.Background(), observe.Config{Sink: sink})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(TraceparentEnv, "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")
+	c := runPlugin(t, "ADD", n.conf("1.1.0", "10.244.1.0/24", startAgent(t, &Handler{Recorder: rec})))
+	if c.exit != 0 {
+		t.Fatalf("ADD: %s", c.stdout)
+	}
+	if c.record.TraceID != "0af7651916cd43dd8448eb211c80319c" {
+		t.Errorf("trace = %q, want the caller's", c.record.TraceID)
+	}
+}
+
+func TestWithoutTheAgentTheNodeIsNotReady(t *testing.T) {
+	newNode(t)
+	missing := `,"agentSocket":"/tmp/owlcni-no-such-agent.sock"`
+	cfg := `{"cniVersion":"1.1.0","name":"owlcni","type":"owlcni","subnet":"10.244.1.0/24"` + missing + `}`
+
+	c := runPlugin(t, "STATUS", cfg)
+	if code := errorCode(t, c); code != 50 {
+		t.Errorf("STATUS: code = %v, want 50 (plugin not available)", code)
+	}
+	if !strings.Contains(c.stdout, "kubectl -n owlcni-system get pods") {
+		t.Errorf("the message does not say what to check: %s", c.stdout)
+	}
+	if code := errorCode(t, runPlugin(t, "ADD", cfg)); code != 11 {
+		t.Errorf("ADD: code = %v, want 11 (try again later)", code)
 	}
 }
 

@@ -26,11 +26,15 @@ const DefaultDataDir = "/var/lib/owlcni"
 type NetConf struct {
 	types.PluginConf
 
+	// AgentSocket is the Unix socket of the OwlCNI agent on this node. When
+	// it is set, the plugin hands every call to the agent. When it is empty,
+	// the plugin does the work itself, which is how cnitool runs it.
+	AgentSocket string `json:"agentSocket,omitempty"`
 	// LogFile is where the call log is written. Empty means DefaultCallLog.
 	LogFile string `json:"logFile,omitempty"`
 	// Subnet is the range pod addresses come from on this node, for example
 	// 10.244.1.0/24. Each node needs its own range. The lab fills it in from
-	// the node's PodCIDR; from Milestone 4 the agent does.
+	// the node's PodCIDR: the agent writes it into the config.
 	Subnet string `json:"subnet,omitempty"`
 	// Bridge is the name of the node bridge. Empty means iface.DefaultBridge.
 	Bridge string `json:"bridge,omitempty"`

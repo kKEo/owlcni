@@ -1,6 +1,8 @@
 package cni
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -10,6 +12,8 @@ import (
 	"github.com/containernetworking/cni/pkg/skel"
 	"github.com/containernetworking/cni/pkg/types"
 	"github.com/containernetworking/cni/pkg/version"
+
+	"github.com/kKEo/owlcni/pkg/agent"
 )
 
 const (
@@ -71,11 +75,11 @@ func Run(about string) int {
 
 	exitCode := 0
 	cniErr := skel.PluginMainFuncsWithError(skel.CNIFuncs{
-		Add:    cmdAdd,
-		Del:    cmdDel,
-		Check:  cmdCheck,
-		GC:     cmdGC,
-		Status: cmdStatus,
+		Add:    func(a *skel.CmdArgs) error { return dispatch("ADD", a) },
+		Del:    func(a *skel.CmdArgs) error { return dispatch("DEL", a) },
+		Check:  func(a *skel.CmdArgs) error { return dispatch("CHECK", a) },
+		GC:     func(a *skel.CmdArgs) error { return dispatch("GC", a) },
+		Status: func(a *skel.CmdArgs) error { return dispatch("STATUS", a) },
 	}, version.PluginSupports(SupportedVersions...), about)
 	if cniErr != nil {
 		// The spec wants errors as JSON on stdout, not on stderr (Section 5).
@@ -92,6 +96,72 @@ func Run(about string) int {
 	_, _ = os.Stdout.Write(stdout)
 	logCall(verb, stdin, stdout, exitCode, start)
 	return exitCode
+}
+
+// lastTraceID is the trace of the call this process handled. Run writes it
+// to the call log, so a line there leads to the trace and to the events.
+var lastTraceID string
+
+// TraceparentEnv names the environment variable that puts the CNI call into
+// a trace the caller already has (a W3C traceparent value). Runtimes do not
+// set it; tests and scripts that drive the plugin can.
+const TraceparentEnv = "TRACEPARENT"
+
+// dispatch hands one call to whoever does the work: the agent on this node
+// when the config names its socket, this process otherwise.
+func dispatch(verb string, args *skel.CmdArgs) error {
+	conf, cerr := ParseConfig(args.StdinData)
+	if cerr != nil {
+		return cerr
+	}
+	req := agent.Request{
+		Verb:        verb,
+		ContainerID: args.ContainerID,
+		Netns:       args.Netns,
+		IfName:      args.IfName,
+		Args:        args.Args,
+		Path:        args.Path,
+		Stdin:       string(args.StdinData),
+		Traceparent: os.Getenv(TraceparentEnv),
+	}
+
+	var resp agent.Response
+	if conf.AgentSocket == "" {
+		resp = (&Handler{}).Handle(context.Background(), req)
+	} else {
+		var err error
+		resp, err = agent.Client{Socket: conf.AgentSocket}.Call(context.Background(), req)
+		if err != nil {
+			return agentError(verb, conf.AgentSocket, err)
+		}
+	}
+	lastTraceID = resp.TraceID
+	if resp.Error != nil {
+		return resp.Error
+	}
+	_, err := os.Stdout.WriteString(resp.Stdout)
+	return err
+}
+
+// agentError is the CNI error for a call the agent did not answer.
+//
+// For STATUS it is code 50, "plugin not available": the kubelet then marks
+// the node NotReady with this message, and no pod is scheduled onto a node
+// that cannot give it a network. For the other verbs it is code 11, "try
+// again later", because the runtime repeats those.
+func agentError(verb, socket string, err error) *types.Error {
+	code := types.ErrTryAgainLater
+	if verb == "STATUS" {
+		code = types.ErrPluginNotAvailable
+	}
+	what := "did not finish the call"
+	if errors.Is(err, agent.ErrUnreachable) {
+		what = "is not running"
+	}
+	return types.NewError(code,
+		fmt.Sprintf("the OwlCNI agent on this node %s (socket %s): check that the owlcni-agent pod of this node is Running with `kubectl -n owlcni-system get pods -o wide`, and read its log with `kubectl -n owlcni-system logs <pod>`",
+			what, socket),
+		err.Error())
 }
 
 func pipeError(err error) *types.Error {

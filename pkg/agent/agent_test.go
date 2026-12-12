@@ -63,6 +63,10 @@ func TestCallGoesThroughTheSocket(t *testing.T) {
 		t.Errorf("socket mode = %v, %v; want 0600", info.Mode().Perm(), err)
 	}
 
+	if info, err := os.Stat(filepath.Dir(socket)); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("socket directory mode = %v, %v; want 0700", info.Mode().Perm(), err)
+	}
+
 	cancel()
 	if err := <-served; err != nil {
 		t.Errorf("Serve returned %v after cancel", err)

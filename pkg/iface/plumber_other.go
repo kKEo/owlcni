@@ -42,3 +42,6 @@ func (p *Plumber) Inspect(context.Context, string, string, string) (*State, erro
 func (p *Plumber) Record(containerID, ifName string) (*Attachment, error) {
 	return p.Records.Load(containerID, ifName)
 }
+
+// Attachments returns the record of every attachment on the node.
+func (p *Plumber) Attachments() ([]*Attachment, error) { return p.Records.List() }

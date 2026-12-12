@@ -1,18 +1,22 @@
 package cni
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strings"
 
-	"github.com/containernetworking/cni/pkg/skel"
 	"github.com/containernetworking/cni/pkg/types"
 	current "github.com/containernetworking/cni/pkg/types/100"
 	"github.com/containernetworking/cni/pkg/version"
+	"go.opentelemetry.io/otel/propagation"
 
+	"github.com/kKEo/owlcni/pkg/agent"
 	"github.com/kKEo/owlcni/pkg/iface"
 	"github.com/kKEo/owlcni/pkg/ipam"
 	"github.com/kKEo/owlcni/pkg/observe"
@@ -38,6 +42,8 @@ type Plumber interface {
 	Detach(ctx context.Context, containerID, ifName string) error
 	Inspect(ctx context.Context, containerID, ifName, netns string) (*iface.State, error)
 	Record(containerID, ifName string) (*iface.Attachment, error)
+	// Attachments lists every record; GC walks it.
+	Attachments() ([]*iface.Attachment, error)
 }
 
 // newPlumber is replaced in tests.
@@ -50,9 +56,56 @@ var newPlumber = func(dir string, rec *observe.Recorder) Plumber {
 // newRecorder is replaced in tests that want to look at the spans.
 var newRecorder = observe.New
 
-// lastTraceID is the trace of the call this process handled. Run writes it
-// to the call log, so a line there leads to the trace and to the events.
-var lastTraceID string
+// Handler does the work of the CNI verbs. It is used in two places: the
+// agent serves one Handler on its socket for the life of the node, and a
+// plugin that has no agent (no "agentSocket" in its config) runs one for the
+// single call it lives for.
+type Handler struct {
+	// Recorder records every call, when it is set: the agent has one for
+	// all calls, so that spans are sent in the background and the metrics
+	// add up. When it is nil, each call builds a Recorder from its config
+	// and sends its spans before it answers.
+	Recorder *observe.Recorder
+	// Node is this node's name, for the traces. Empty means the host name.
+	Node string
+}
+
+var _ agent.Handler = (*Handler)(nil)
+
+// Handle runs one CNI call and returns what the plugin must print.
+func (h *Handler) Handle(ctx context.Context, req agent.Request) agent.Response {
+	var out bytes.Buffer
+	var traceID string
+	var err error
+	switch req.Verb {
+	case "ADD":
+		traceID, err = h.traced(ctx, req, func(ctx context.Context, n *network) error { return add(ctx, n, req, &out) })
+	case "DEL":
+		traceID, err = h.traced(ctx, req, func(ctx context.Context, n *network) error { return del(ctx, n, req) })
+	case "CHECK":
+		traceID, err = h.traced(ctx, req, func(ctx context.Context, n *network) error { return check(ctx, n, req) })
+	case "GC":
+		traceID, err = h.traced(ctx, req, func(ctx context.Context, n *network) error { return gc(ctx, n, req) })
+	case "STATUS":
+		// The runtime polls STATUS every few seconds and it changes nothing,
+		// so tracing it would only bury the interesting calls.
+		_, cerr := open([]byte(req.Stdin))
+		err = asError(cerr)
+	default:
+		err = types.NewError(types.ErrInvalidEnvironmentVariables,
+			fmt.Sprintf("owlcni does not know the CNI verb %q: CNI_COMMAND must be ADD, DEL, CHECK, GC, STATUS or VERSION", req.Verb), "")
+	}
+	resp := agent.Response{Stdout: out.String(), TraceID: traceID}
+	if err != nil {
+		resp.Stdout = ""
+		var cerr *types.Error
+		if !errors.As(err, &cerr) {
+			cerr = types.NewError(types.ErrInternal, "owlcni failed in an unexpected way; the detail below says where", err.Error())
+		}
+		resp.Error = cerr
+	}
+	return resp
+}
 
 // network is everything one call needs: the parsed config and the two
 // modules that do the work.
@@ -81,66 +134,61 @@ func open(stdin []byte) (*network, *types.Error) {
 	return &network{conf: conf, subnet: subnet, alloc: alloc, plumber: newPlumber(conf.IfaceDir(), nil)}, nil
 }
 
-// observed opens the network like open and starts the trace of this call.
-// Every step ADD, DEL and CHECK take from here on becomes a span of that
-// trace and a line in the event log. The caller must call done with the
-// call's outcome: it closes the trace and sends it.
-//
-// STATUS does not use it: the runtime polls STATUS every few seconds and it
-// changes nothing, so tracing it would only bury the interesting calls.
-func observed(verb string, args *skel.CmdArgs) (ctx context.Context, n *network, done func(error) error, cerr *types.Error) {
-	ctx = context.Background()
-	n, cerr = open(args.StdinData)
+// traced opens the network like open, starts the trace of this call and
+// runs fn in it. Every step fn takes becomes a span of that trace and a line
+// in the event log.
+func (h *Handler) traced(ctx context.Context, req agent.Request, fn func(context.Context, *network) error) (traceID string, err error) {
+	n, cerr := open([]byte(req.Stdin))
 	if cerr != nil {
-		return ctx, nil, nil, cerr
+		return "", cerr
 	}
-	node, _ := os.Hostname()
-	rec, err := newRecorder(ctx, observe.Config{
-		OTLPEndpoint: n.conf.OTLPEndpoint,
-		Node:         node,
-		Sink:         observe.FileSink{Path: n.conf.EventLog()},
-		FailStep:     n.conf.FailStep,
-	})
-	if err != nil {
-		// Observability must not stop a pod from getting its network: say
-		// what is wrong and carry on without a recorder.
-		fmt.Fprintf(os.Stderr, "owlcni: tracing is off for this call; check \"otlpEndpoint\" in the owlcni config (it must look like http://host:4318). (%v)\n", err)
-		rec = nil
+	rec := h.Recorder
+	if rec == nil {
+		node := h.Node
+		if node == "" {
+			node, _ = os.Hostname()
+		}
+		rec, err = newRecorder(ctx, observe.Config{
+			OTLPEndpoint: n.conf.OTLPEndpoint,
+			Node:         node,
+			Sink:         observe.FileSink{Path: n.conf.EventLog()},
+		})
+		if err != nil {
+			// Observability must not stop a pod from getting its network: say
+			// what is wrong and carry on without a recorder.
+			fmt.Fprintf(os.Stderr, "owlcni: tracing is off for this call; check \"otlpEndpoint\" in the owlcni config (it must look like http://host:4318). (%v)\n", err)
+			rec = nil
+		}
+		defer rec.Shutdown(context.Background())
 	}
 	n.alloc.Recorder = rec
 	n.plumber = newPlumber(n.conf.IfaceDir(), rec)
 
-	ctx, end := rec.StartCall(ctx, observe.Call{
-		Verb:        verb,
-		Pod:         podName(args.Args),
-		ContainerID: args.ContainerID,
-		Netns:       args.Netns,
-		IfName:      args.IfName,
-	})
-	lastTraceID = observe.TraceID(ctx)
-	done = func(err error) error {
-		end(err)
-		rec.Shutdown(context.Background())
-		return err
+	if req.Traceparent != "" {
+		// Whoever called the plugin has a trace of its own: join it.
+		ctx = propagation.TraceContext{}.Extract(ctx, propagation.MapCarrier{"traceparent": req.Traceparent})
 	}
-	return ctx, n, done, nil
+	ctx, end := rec.StartCall(ctx, observe.Call{
+		Verb:        req.Verb,
+		Pod:         podName(req.Args),
+		ContainerID: req.ContainerID,
+		Netns:       req.Netns,
+		IfName:      req.IfName,
+		FailStep:    n.conf.FailStep,
+	})
+	traceID = observe.TraceID(ctx)
+	err = fn(ctx, n)
+	end(err)
+	return traceID, err
 }
 
-// cmdAdd gives the pod an address and connects it to the node bridge.
+// add gives the pod an address and connects it to the node bridge.
 //
 // The order matters for cleaning up: the address is taken first, and when the
 // plumbing then fails, both are undone before the error is returned. The
 // runtime sends DEL after a failed ADD anyway, but a plugin should not count
 // on somebody else to tidy up.
-func cmdAdd(args *skel.CmdArgs) error {
-	ctx, n, done, cerr := observed("ADD", args)
-	if cerr != nil {
-		return cerr
-	}
-	return done(add(ctx, n, args))
-}
-
-func add(ctx context.Context, n *network, args *skel.CmdArgs) error {
+func add(ctx context.Context, n *network, args agent.Request, out io.Writer) error {
 	lease, err := n.alloc.Allocate(ctx, args.ContainerID, args.IfName, podName(args.Args))
 	if errors.Is(err, ipam.ErrExhausted) {
 		return types.NewError(ErrNoAddress,
@@ -198,22 +246,20 @@ func add(ctx context.Context, n *network, args *skel.CmdArgs) error {
 	}
 	// PrintResult converts to the version on input: a runtime that asked in
 	// 1.0.0 must get 1.0.0 back.
-	return types.PrintResult(result, n.conf.CNIVersion)
+	versioned, err := result.GetAsVersion(n.conf.CNIVersion)
+	if err != nil {
+		return types.NewError(types.ErrIncompatibleCNIVersion,
+			fmt.Sprintf("owlcni cannot answer in CNI version %q: set cniVersion to one of %v in /etc/cni/net.d/%s", n.conf.CNIVersion, SupportedVersions, ConfigFileName),
+			err.Error())
+	}
+	return versioned.PrintTo(out)
 }
 
-// cmdDel removes the pod's interface and frees its address. The spec wants
+// del removes the pod's interface and frees its address. The spec wants
 // DEL to succeed when there is nothing left to remove: the runtime repeats
 // it, sends it after a failed ADD, and may have deleted the namespace first.
 // Both steps always run, so one failure does not leak the other resource.
-func cmdDel(args *skel.CmdArgs) error {
-	ctx, n, done, cerr := observed("DEL", args)
-	if cerr != nil {
-		return cerr
-	}
-	return done(del(ctx, n, args))
-}
-
-func del(ctx context.Context, n *network, args *skel.CmdArgs) error {
+func del(ctx context.Context, n *network, args agent.Request) error {
 	detachErr := n.plumber.Detach(ctx, args.ContainerID, args.IfName)
 	releaseErr := n.alloc.Release(ctx, args.ContainerID, args.IfName)
 	if err := errors.Join(detachErr, releaseErr); err != nil {
@@ -225,18 +271,10 @@ func del(ctx context.Context, n *network, args *skel.CmdArgs) error {
 	return nil
 }
 
-// cmdCheck compares three things that must agree: what ADD answered (the
+// check compares three things that must agree: what ADD answered (the
 // runtime sends it back as prevResult), what OwlCNI recorded, and what the
 // kernel has right now.
-func cmdCheck(args *skel.CmdArgs) error {
-	ctx, n, done, cerr := observed("CHECK", args)
-	if cerr != nil {
-		return cerr
-	}
-	return done(check(ctx, n, args))
-}
-
-func check(ctx context.Context, n *network, args *skel.CmdArgs) error {
+func check(ctx context.Context, n *network, args agent.Request) error {
 	fix := "delete the pod so that it is created again"
 
 	rec, err := n.plumber.Record(args.ContainerID, args.IfName)
@@ -298,18 +336,82 @@ func check(ctx context.Context, n *network, args *skel.CmdArgs) error {
 	return nil
 }
 
-// cmdGC does nothing yet. Removing what no pod uses any more arrives with the
-// agent in Milestone 4.
-func cmdGC(args *skel.CmdArgs) error {
-	_, cerr := ParseConfig(args.StdinData)
-	return asError(cerr)
+// gc removes what no pod uses any more. The runtime sends the list of
+// attachments that are still alive ("cni.dev/valid-attachments", SPEC.md,
+// Section 4, GC); every lease and every interface record that is not on it
+// belongs to a pod that is gone, for example because the node lost power
+// before DEL arrived.
+//
+// GC carries on after an error, so one stuck interface does not keep the
+// others from being cleaned up, and reports all errors at the end.
+func gc(ctx context.Context, n *network, args agent.Request) error {
+	valid, given, cerr := validAttachments([]byte(args.Stdin))
+	if cerr != nil {
+		return cerr
+	}
+	if !given {
+		// Without the list, "everything that is not on it" would be every
+		// pod on the node. Only a runtime that names the survivors may
+		// start the cleanup.
+		return nil
+	}
+	type key struct{ id, ifName string }
+	stale := map[key]bool{}
+	leases, err := n.alloc.List(ctx)
+	if err != nil {
+		return types.NewError(types.ErrIOFailure, "owlcni could not read its leases in "+n.conf.IPAMDir(), err.Error())
+	}
+	for _, l := range leases {
+		stale[key{l.ContainerID, l.IfName}] = true
+	}
+	records, err := n.plumber.Attachments()
+	if err != nil {
+		return types.NewError(types.ErrIOFailure, "owlcni could not read its attachment records in "+n.conf.IfaceDir(), err.Error())
+	}
+	for _, r := range records {
+		stale[key{r.ContainerID, r.IfName}] = true
+	}
+	for _, v := range valid {
+		delete(stale, key{v.ContainerID, v.IfName})
+	}
+
+	var errs []error
+	for k := range stale {
+		if err := n.plumber.Detach(ctx, k.id, k.ifName); err != nil {
+			errs = append(errs, err)
+		}
+		if err := n.alloc.Release(ctx, k.id, k.ifName); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return types.NewError(ErrPlumbing,
+			fmt.Sprintf("owlcni could not remove everything that pods left behind (%d error(s)); the runtime will try again. Look at `ls %s %s` and `ip link` on the node", len(errs), n.conf.IPAMDir(), n.conf.IfaceDir()),
+			err.Error())
+	}
+	return nil
 }
 
-// cmdStatus tells the runtime whether ADD can work. The kubelet turns a
-// failure into "NetworkPluginNotReady" on the node, with the message below.
-func cmdStatus(args *skel.CmdArgs) error {
-	_, cerr := open(args.StdinData)
-	return asError(cerr)
+// validAttachments reads the attachments the runtime says are alive. given
+// is false when the request does not carry the list at all.
+// "cni.dev/attachments" is the name an early draft of the spec used.
+func validAttachments(stdin []byte) (valid []types.GCAttachment, given bool, cerr *types.Error) {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(stdin, &raw); err != nil {
+		return nil, false, types.NewError(types.ErrDecodingFailure, "owlcni could not read the GC request: this is a fault of the runtime", err.Error())
+	}
+	for _, name := range []string{"cni.dev/valid-attachments", "cni.dev/attachments"} {
+		list, ok := raw[name]
+		if !ok {
+			continue
+		}
+		if err := json.Unmarshal(list, &valid); err != nil {
+			return nil, false, types.NewError(types.ErrDecodingFailure,
+				fmt.Sprintf("owlcni could not read %q in the GC request: it must be a list of {containerID, ifname}", name), err.Error())
+		}
+		return valid, true, nil
+	}
+	return nil, false, nil
 }
 
 // asError turns a nil *types.Error into a nil error. Returning the typed nil

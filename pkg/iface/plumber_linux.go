@@ -397,3 +397,6 @@ func isNotFound(err error) bool {
 	var nf netlink.LinkNotFoundError
 	return errors.As(err, &nf)
 }
+
+// Attachments returns the record of every attachment on the node.
+func (p *Plumber) Attachments() ([]*Attachment, error) { return p.Records.List() }

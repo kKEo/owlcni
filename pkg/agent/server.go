@@ -15,8 +15,15 @@ import (
 // Listen opens the agent's socket. A socket file left behind by an agent
 // that was killed is replaced: only one agent runs per node.
 func Listen(socket string) (net.Listener, error) {
-	if err := os.MkdirAll(filepath.Dir(socket), 0o755); err != nil {
+	// The directory is for root only. That closes the moment between
+	// creating the socket and restricting it below, and it holds even when
+	// somebody else (the kubelet, for a hostPath volume) made the directory.
+	dir := filepath.Dir(socket)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create socket directory: %w", err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("restrict socket directory %s: %w", dir, err)
 	}
 	if err := os.Remove(socket); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("remove old socket %s: %w", socket, err)
